@@ -1,33 +1,21 @@
-# prod
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv-build/
+build/
+*.spec.bak
+
+# PyInstaller
 dist/
+!dist/MockTestTracker.exe
 
-# dev
-.yarn/
-!.yarn/releases
-.vscode/*
-!.vscode/launch.json
-!.vscode/*.code-snippets
-.idea/workspace.xml
-.idea/usage.statistics.xml
-.idea/shelf
+# Local data
+*.db
+*.db-wal
+*.db-shm
+.pre-restore.bak
 
-# deps
-node_modules/
-.wrangler
-
-# env
-.env
-.env.production
-.dev.vars
-
-# logs
-logs/
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-# misc
+# Tooling
+.pytest_cache/
 .DS_Store
