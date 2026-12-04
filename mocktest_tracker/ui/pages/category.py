@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from ... import stats
-from ...database import Category, Database, TestRecord
+from ...database import Category, Database, TestRecord, TestSubject
 from ...io_csv import export_csv
 from .. import icons
 from ..app_state import AppState
@@ -113,6 +113,10 @@ class CategoryPage(QWidget):
         self.add_btn = primary_button("Add test", "plus")
         self.add_btn.clicked.connect(self.add_test)
         self.header.add_action(self.add_btn)
+        self.new_sub_btn = primary_button("Add subcategory", "plus")
+        self.new_sub_btn.clicked.connect(self.add_subcategory)
+        self.new_sub_btn.setVisible(False)
+        self.header.add_action(self.new_sub_btn)
         self.export_btn = icon_button("download", "Export this category to CSV")
         self.export_btn.clicked.connect(self.export)
         self.header.add_action(self.export_btn)
@@ -383,8 +387,9 @@ class CategoryPage(QWidget):
         leaves = self.state.db.leaf_categories(cat.id) if cat_children else [cat]
         sub = self._subtitle(cat, leaves)
         self.header.set(cat.name, sub, path)
-        # root categories that hold tests directly still need the add button
-        self.add_btn.setVisible(True)
+        # principals group subcategories; only subcategories accept tests
+        self.add_btn.setVisible(cat.accepts_tests)
+        self.new_sub_btn.setVisible(cat.is_principal)
 
         recs = self._records()
         summary = stats.summarise(recs)
@@ -470,33 +475,17 @@ class CategoryPage(QWidget):
         self.chart_average.set_data(ordered)
 
     def _fill_comparison(self, recs: Sequence[TestRecord]) -> None:
-        """Average % per leaf category (subjects / series)."""
+        """Average % grouped by subcategory (one bar per series you log)."""
         cat = self.category()
         if cat is None:
             return
         db = self.state.db
+        names = {c.id: c.name for c in db.subtree_categories(cat.id)}
         groups: dict[str, list[float]] = {}
-        has_children = bool(db.children(cat.id))
-        by_cat: dict[int, list[float]] = {}
-        cat_names = {c.id: c.name for c in db.subtree_categories(cat.id)}
-        if not has_children:
-            by_cat = {}
-            for r in recs:
-                by_cat.setdefault(r.category_id, []).append(r.percentage)
-            self.comparison_card.setVisible(len(by_cat) >= 2)
         for r in recs:
-            if r.category_id not in cat_names:
-                continue
-            label = cat_names.get(r.category_id, "Other")
-            if r.subject:
-                label = r.subject
-            by_cat.setdefault(r.category_id, []).append(r.percentage)
-        for cid, vals in by_cat.items():
-            name = cat_names.get(cid, "Other")
-            # For subject-wise tests the record's subject usually equals the leaf name
-            groups[name] = vals
+            label = names.get(r.category_id) or "Other"
+            groups.setdefault(label, []).append(r.percentage)
         if len(groups) < 2:
-            # fall back: compare child categories of the whole tree
             self.comparison_card.set_data([], groups={})
             self.comparison_card.setVisible(False)
             return
@@ -530,13 +519,19 @@ class CategoryPage(QWidget):
         return recs
 
     def _cat_label(self, r: TestRecord) -> str:
-        cat = self.state.db.category(r.category_id)
+        db = self.state.db
+        cat = db.category(r.category_id)
         if cat is None:
             return "—"
-        parent = self.state.db.category(cat.parent_id) if cat.parent_id else None
-        if parent and parent.category_type in ("subject", "mixed"):
-            return f"{parent.name} · {r.subject or cat.name}"
-        return cat.name
+        parent = db.category(cat.parent_id) if cat.parent_id else None
+        label = f"{parent.name} · {cat.name}" if parent else cat.name
+        if r.subjects:
+            joined = ", ".join(s.subject_name for s in r.subjects)
+            short = joined if len(joined) <= 34 else joined[:31] + "…"
+            return f"{label}\n{short}"
+        if r.subject:
+            return f"{label}\n{r.subject}"
+        return label
 
     def _fill_table(self) -> None:
         recs = self._filtered_sorted()
@@ -630,6 +625,17 @@ class CategoryPage(QWidget):
         cat = self.category()
         if cat is None:
             return
+        if not cat.accepts_tests:
+            # principal: pick its first subcategory so the dialog opens sensibly
+            kids = self.state.db.children(cat.id)
+            if not kids:
+                self.add_subcategory()
+                return
+            self.state.notify(
+                "Principal categories group subcategories — pick one to log a test.",
+                "info",
+            )
+            return
         dlg = TestDialog(
             self.state.db,
             self.state.palette,
@@ -639,6 +645,25 @@ class CategoryPage(QWidget):
         if dlg.exec() and dlg.saved:
             self.state.notify("Test added")
             self.state.notify_data_changed()
+
+    def add_subcategory(self) -> None:
+        cat = self.category()
+        if cat is None:
+            return
+        principals = [cat] if cat.is_principal else list(self.state.db.principals())
+        if not principals:
+            self.state.notify("Create a principal category first.", "info")
+            return
+        principal = principals[0]
+        from ..dialogs import CategoryDialog
+
+        dlg = CategoryDialog(
+            self.state.db, self.state.palette, parent_category=principal, parent=self
+        )
+        if dlg.exec() and dlg.created:
+            self.state.notify(f"Subcategory “{dlg.created.name}” created")
+            self.state.notify_data_changed()
+            self.state.navigate(f"cat:{dlg.created.id}")
 
     def _edit(self, test_id: int) -> None:
         rec = self.state.db.test(test_id)
@@ -664,9 +689,23 @@ class CategoryPage(QWidget):
             correct=rec.correct,
             incorrect=rec.incorrect,
             time_taken_min=rec.time_taken_min,
+            test_time_min=rec.test_time_min,
             rank=rec.rank,
+            participants=rec.participants,
             percentile=rec.percentile,
             remarks=rec.remarks,
+            subjects=[
+                TestSubject(
+                    subject_id=s.subject_id,
+                    subject_name=s.subject_name,
+                    total_marks=s.total_marks,
+                    obtained_marks=s.obtained_marks,
+                    total_questions=s.total_questions,
+                    correct=s.correct,
+                    incorrect=s.incorrect,
+                )
+                for s in rec.subjects
+            ],
         )
         clone.id = None
         dlg = TestDialog(self.state.db, self.state.palette, record=clone, parent=self)

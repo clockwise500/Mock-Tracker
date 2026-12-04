@@ -1,4 +1,4 @@
-"""Settings: appearance, data management, category management, about."""
+"""Settings: appearance, subjects, category structure, data management, about."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -17,20 +16,18 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLineEdit,
     QMessageBox,
-    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from ... import config
-from ...database import Database, ValidationError
+from ...database import Category, ValidationError
 from ...io_csv import export_csv, import_csv
 from .. import icons
 from ..app_state import AppState
-from ..dialogs import NewCategoryDialog
+from ..dialogs import CategoryDialog, EditSubjectsDialog
 from ..theme import Palette
 from ..widgets import (
     Card,
@@ -68,7 +65,9 @@ class SettingsPage(QWidget):
         root.setContentsMargins(30, 26, 30, 30)
         root.setSpacing(18)
 
-        self.header = PageHeader("Settings", "Appearance, backups and category management.")
+        self.header = PageHeader(
+            "Settings", "Appearance, subjects, categories and backups."
+        )
         root.addWidget(self.header)
 
         # ------------------------------------------------------- appearance
@@ -92,6 +91,49 @@ class SettingsPage(QWidget):
         appearance.body.addWidget(note)
         root.addWidget(appearance)
 
+        # --------------------------------------------------------- subjects
+        subj = Card()
+        head = QHBoxLayout()
+        head.addWidget(section_title("Subjects"))
+        head.addStretch(1)
+        add_subject = primary_button("New subject", "plus")
+        add_subject.clicked.connect(self.add_subject)
+        head.addWidget(add_subject)
+        subj.body.addLayout(head)
+        desc = QLabel(
+            "Subjects are shared across every test series. Each subcategory chooses "
+            "which of these it logs, and its per-subject breakdown feeds the "
+            "Subjects statistics pages."
+        )
+        desc.setObjectName("Faint")
+        desc.setWordWrap(True)
+        subj.body.addWidget(desc)
+        self.subject_rows = QVBoxLayout()
+        self.subject_rows.setSpacing(4)
+        subj.body.addLayout(self.subject_rows)
+        root.addWidget(subj)
+
+        # ------------------------------------------------------- categories
+        cat_card = Card()
+        chead = QHBoxLayout()
+        chead.addWidget(section_title("Exam categories"))
+        chead.addStretch(1)
+        add_principal = primary_button("New principal category", "plus")
+        add_principal.clicked.connect(self.add_principal)
+        chead.addWidget(add_principal)
+        cat_card.body.addLayout(chead)
+        cdesc = QLabel(
+            "Right-click any principal category in the sidebar to add subcategories. "
+            "Right-click a subcategory to choose the subjects it logs."
+        )
+        cdesc.setObjectName("Faint")
+        cdesc.setWordWrap(True)
+        cat_card.body.addWidget(cdesc)
+        self.cat_rows = QVBoxLayout()
+        self.cat_rows.setSpacing(4)
+        cat_card.body.addLayout(self.cat_rows)
+        root.addWidget(cat_card)
+
         # ------------------------------------------------------------- data
         data = Card()
         data.body.addWidget(section_title("Data & backups"))
@@ -110,8 +152,7 @@ class SettingsPage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(10)
-
-        self.btn_backup = secondary_button("Back up database", "save")
+        self.btn_backup = secondary_button("Back up everything", "save")
         self.btn_backup.clicked.connect(self.backup)
         self.btn_restore = secondary_button("Restore from backup", "refresh")
         self.btn_restore.clicked.connect(self.restore)
@@ -132,27 +173,6 @@ class SettingsPage(QWidget):
         self.data_status.setWordWrap(True)
         data.body.addWidget(self.data_status)
         root.addWidget(data)
-
-        # -------------------------------------------------------- categories
-        cat_card = Card()
-        head = QHBoxLayout()
-        head.addWidget(section_title("JEE Advanced categories"))
-        head.addStretch(1)
-        add_cat = primary_button("New category", "plus")
-        add_cat.clicked.connect(self.add_category)
-        head.addWidget(add_cat)
-        cat_card.body.addLayout(head)
-        desc = QLabel(
-            "Create a category for any teacher, coaching institute or test series. "
-            "Choose whether it holds full mocks, subject-wise tests, or a mix."
-        )
-        desc.setObjectName("Faint")
-        desc.setWordWrap(True)
-        cat_card.body.addWidget(desc)
-        self.cat_rows = QVBoxLayout()
-        self.cat_rows.setSpacing(6)
-        cat_card.body.addLayout(self.cat_rows)
-        root.addWidget(cat_card)
 
         # ------------------------------------------------------------- about
         about = Card()
@@ -179,54 +199,106 @@ class SettingsPage(QWidget):
         self.theme_combo.blockSignals(False)
 
         db = self.state.db
-        tests = db.test_count()
         size = os.path.getsize(db.path) / 1024 if os.path.exists(db.path) else 0
-        self.data_status.setText(f"{tests} tests stored · database size {size:.1f} KB")
+        self.data_status.setText(
+            f"{db.test_count()} tests stored · database size {size:.1f} KB"
+        )
 
+        # subjects ---------------------------------------------------------
+        while self.subject_rows.count():
+            item = self.subject_rows.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        counts = db.subject_entry_counts()
+        for subject in db.subjects():
+            row = QFrame()
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(0, 5, 0, 5)
+            lay.setSpacing(10)
+            dot = QLabel("●")
+            dot.setStyleSheet(f"color: {subject.color};")
+            lay.addWidget(dot)
+            name = QLabel(subject.name)
+            name.setStyleSheet("font-weight: 600;")
+            lay.addWidget(name)
+            cnt = QLabel(f"{counts.get(subject.id, 0)} entries")
+            cnt.setObjectName("Faint")
+            lay.addWidget(cnt)
+            lay.addStretch(1)
+            rename = icon_button("edit", "Rename subject")
+            rename.clicked.connect(lambda _=False, sid=subject.id: self.rename_subject(sid))
+            lay.addWidget(rename)
+            delete = icon_button("trash", "Delete subject", self.p.danger)
+            delete.clicked.connect(lambda _=False, sid=subject.id: self.delete_subject(sid))
+            lay.addWidget(delete)
+            self.subject_rows.addWidget(row)
+
+        # categories -------------------------------------------------------
         while self.cat_rows.count():
             item = self.cat_rows.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
-        advanced = db.category_by_key("jee_advanced")
-        if advanced:
-            for child in db.children(advanced.id):
-                if child.key in ("vinay", "allen"):
-                    self.cat_rows.addWidget(self._category_row(child, deletable=False))
-                else:
-                    self.cat_rows.addWidget(self._category_row(child, deletable=True))
+        for principal in db.principals():
+            self.cat_rows.addWidget(self._principal_row(principal))
+            for child in db.children(principal.id):
+                self.cat_rows.addWidget(self._sub_row(child))
 
-    def _category_row(self, cat, deletable: bool) -> QWidget:
+    def _principal_row(self, cat: Category) -> QWidget:
         row = QFrame()
         lay = QHBoxLayout(row)
-        lay.setContentsMargins(0, 6, 0, 6)
+        lay.setContentsMargins(0, 6, 0, 2)
         lay.setSpacing(10)
         ic = QLabel()
-        ic.setPixmap(icons.pixmap("folder", self.p.text_faint, 16))
+        ic.setPixmap(icons.pixmap("layers", self.p.accent, 16))
+        lay.addWidget(ic)
+        from PySide6.QtGui import QFont
+
+        name = QLabel(cat.name)
+        f = QFont()
+        f.setBold(True)
+        name.setFont(f)
+        lay.addWidget(name)
+        n = len(self.state.db.children(cat.id))
+        lay.addWidget(badge(f"{n} subcategories"))
+        lay.addStretch(1)
+        add = secondary_button("Add subcategory", "plus")
+        add.clicked.connect(lambda _=False, cid=cat.id: self.add_subcategory(cid))
+        lay.addWidget(add)
+        rename = icon_button("edit", "Rename")
+        rename.clicked.connect(lambda _=False, cid=cat.id: self.rename_category(cid))
+        lay.addWidget(rename)
+        if not cat.is_builtin:
+            delete = icon_button("trash", "Delete", self.p.danger)
+            delete.clicked.connect(lambda _=False, cid=cat.id: self.delete_category(cid))
+            lay.addWidget(delete)
+        return row
+
+    def _sub_row(self, cat: Category) -> QWidget:
+        row = QFrame()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(26, 4, 0, 4)
+        lay.setSpacing(10)
+        ic = QLabel()
+        ic.setPixmap(icons.pixmap("file", self.p.text_faint, 15))
         lay.addWidget(ic)
         name = QLabel(cat.name)
-        name.setStyleSheet("font-weight: 600;")
         lay.addWidget(name)
-        kind = {"full": "Full mocks", "subject": "Subject-wise", "mixed": "Mixed"}.get(
-            cat.category_type, cat.category_type
-        )
-        lay.addWidget(badge(kind))
+        subj_names = ", ".join(s.name for s in cat.subjects) or "no subjects assigned"
+        lay.addWidget(badge(subj_names, "warning" if not cat.subjects else "default"))
         count = len(self.state.db.tests(cat.id, include_children=True))
         cnt = QLabel(f"{count} tests")
         cnt.setObjectName("Faint")
         lay.addWidget(cnt)
         lay.addStretch(1)
-
-        if cat.key == "vinay":
-            add_subj = icon_button("plus", "Add subject")
-            add_subj.clicked.connect(lambda: self.add_subject(cat.id))
-            lay.addWidget(add_subj)
+        subs = icon_button("list", "Choose subjects logged")
+        subs.clicked.connect(lambda _=False, cid=cat.id: self.edit_subjects(cid))
+        lay.addWidget(subs)
+        rename = icon_button("edit", "Rename")
+        rename.clicked.connect(lambda _=False, cid=cat.id: self.rename_category(cid))
+        lay.addWidget(rename)
         if not cat.is_builtin:
-            rename = icon_button("edit", "Rename category")
-            rename.clicked.connect(lambda: self.rename_category(cat.id))
-            lay.addWidget(rename)
-        if deletable:
-            delete = icon_button("trash", "Delete category", self.p.danger)
-            delete.clicked.connect(lambda: self.delete_category(cat.id))
+            delete = icon_button("trash", "Delete", self.p.danger)
+            delete.clicked.connect(lambda _=False, cid=cat.id: self.delete_category(cid))
             lay.addWidget(delete)
         return row
 
@@ -253,19 +325,23 @@ class SettingsPage(QWidget):
     def backup(self) -> None:
         default = f"mocktest_backup_{datetime.now():%Y%m%d_%H%M}.db"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save database backup", str(config.backup_dir() / default), "SQLite backup (*.db)"
+            self, "Save database backup", str(config.backup_dir() / default),
+            "SQLite backup (*.db)",
         )
         if not path:
             return
         try:
             self.state.db.backup_to(path)
-            self.state.notify(f"Backup saved to {os.path.basename(path)}")
+            self.state.notify(
+                f"Backup saved (tests, categories and subjects) to {os.path.basename(path)}"
+            )
         except Exception as exc:
             self.state.notify(f"Backup failed: {exc}", "error")
 
     def restore(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Choose a database backup", str(config.backup_dir()), "SQLite backup (*.db *.sqlite)"
+            self, "Choose a database backup", str(config.backup_dir()),
+            "SQLite backup (*.db *.sqlite)",
         )
         if not path:
             return
@@ -283,7 +359,7 @@ class SettingsPage(QWidget):
             return
         try:
             self.state.db.restore_from(path)
-            self.state.notify("Backup restored — reloading data")
+            self.state.notify("Backup restored")
             self.state.notify_data_changed()
         except ValidationError as exc:
             QMessageBox.critical(self, "Restore failed", str(exc))
@@ -292,7 +368,9 @@ class SettingsPage(QWidget):
 
     def export_all(self) -> None:
         default = f"mocktest_all_tests_{datetime.now():%Y%m%d}.csv"
-        path, _ = QFileDialog.getSaveFileName(self, "Export all tests", default, "CSV files (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export all tests", default, "CSV files (*.csv)"
+        )
         if not path:
             return
         try:
@@ -315,43 +393,97 @@ class SettingsPage(QWidget):
             lines = [f"Row {i.row}: {i.message}" for i in result.issues[:12]]
             extra = "" if len(result.issues) <= 12 else f"\n… and {len(result.issues) - 12} more"
             QMessageBox.warning(
-                self,
-                "Import cancelled",
+                self, "Import cancelled",
                 "Nothing was imported because some rows are invalid:\n\n"
                 + "\n".join(lines) + extra,
             )
             return
-        msg = f"Imported {result.imported} tests."
-        if result.created_categories:
-            msg += f" Created {len(result.created_categories)} new categor(y/ies)."
-        self.state.notify(msg)
+        self.state.notify(f"Imported {result.imported} tests")
         self.state.notify_data_changed()
 
-    def add_category(self) -> None:
-        dlg = NewCategoryDialog(self.state.db, self.state.palette, parent=self)
+    def add_principal(self) -> None:
+        dlg = CategoryDialog(self.state.db, self.state.palette, parent=self)
         if dlg.exec() and dlg.created:
             self.state.notify(f"Category “{dlg.created.name}” created")
-            self.state.signals.category_changed.emit()
             self.state.notify_data_changed()
 
-    def add_subject(self, parent_id: int) -> None:
-        name, ok = QInputDialog.getText(self, "Add subject", "Subject name:")
+    def add_subcategory(self, principal_id: int) -> None:
+        parent = self.state.db.category(principal_id)
+        if parent is None:
+            return
+        dlg = CategoryDialog(
+            self.state.db, self.state.palette, parent_category=parent, parent=self
+        )
+        if dlg.exec() and dlg.created:
+            self.state.notify(f"Subcategory “{dlg.created.name}” created")
+            self.state.notify_data_changed()
+
+    def edit_subjects(self, category_id: int) -> None:
+        cat = self.state.db.category(category_id)
+        if cat is None:
+            return
+        dlg = EditSubjectsDialog(self.state.db, self.state.palette, cat, self)
+        if dlg.exec() and dlg.saved:
+            self.state.notify("Subjects updated")
+            self.state.notify_data_changed()
+
+    def add_subject(self) -> None:
+        name, ok = QInputDialog.getText(self, "New subject", "Subject name:")
         if not ok or not name.strip():
             return
         try:
-            self.state.db.add_subject(parent_id, name)
+            self.state.db.create_subject(name)
         except ValidationError as exc:
             QMessageBox.warning(self, "Could not add subject", "\n".join(exc.errors))
             return
         self.state.notify(f"Subject “{name.strip()}” added")
-        self.state.signals.category_changed.emit()
+        self.state.notify_data_changed()
+
+    def rename_subject(self, subject_id: int) -> None:
+        subject = self.state.db.subject(subject_id)
+        if not subject:
+            return
+        name, ok = QInputDialog.getText(
+            self, "Rename subject", "New name:", text=subject.name
+        )
+        if not ok or not name.strip():
+            return
+        try:
+            self.state.db.rename_subject(subject_id, name)
+        except ValidationError as exc:
+            QMessageBox.warning(self, "Could not rename", "\n".join(exc.errors))
+            return
+        self.state.notify("Subject renamed")
+        self.state.notify_data_changed()
+
+    def delete_subject(self, subject_id: int) -> None:
+        subject = self.state.db.subject(subject_id)
+        if not subject:
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Delete subject")
+        box.setText(f"Delete the subject “{subject.name}”?")
+        box.setInformativeText(
+            "Subjects that are already used by logged tests cannot be deleted."
+        )
+        box.setStandardButtons(QMessageBox.Cancel | QMessageBox.Yes)
+        box.button(QMessageBox.Yes).setText("Delete")
+        if box.exec() != QMessageBox.Yes:
+            return
+        try:
+            self.state.db.delete_subject(subject_id)
+        except ValidationError as exc:
+            QMessageBox.warning(self, "Cannot delete", "\n".join(exc.errors))
+            return
+        self.state.notify("Subject deleted", "info")
         self.state.notify_data_changed()
 
     def rename_category(self, category_id: int) -> None:
         cat = self.state.db.category(category_id)
         if not cat:
             return
-        name, ok = QInputDialog.getText(self, "Rename category", "New name:", text=cat.name)
+        name, ok = QInputDialog.getText(self, "Rename", "New name:", text=cat.name)
         if not ok or not name.strip():
             return
         try:
@@ -359,8 +491,7 @@ class SettingsPage(QWidget):
         except ValidationError as exc:
             QMessageBox.warning(self, "Could not rename", "\n".join(exc.errors))
             return
-        self.state.notify("Category renamed")
-        self.state.signals.category_changed.emit()
+        self.state.notify("Renamed")
         self.state.notify_data_changed()
 
     def delete_category(self, category_id: int) -> None:
@@ -383,5 +514,4 @@ class SettingsPage(QWidget):
             QMessageBox.warning(self, "Cannot delete", "\n".join(exc.errors))
             return
         self.state.notify("Category deleted", "info")
-        self.state.signals.category_changed.emit()
         self.state.notify_data_changed()

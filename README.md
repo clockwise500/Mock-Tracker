@@ -23,21 +23,44 @@ never touches your records. Deleting the `.exe` and downloading a newer build ke
 
 ## 2. What's implemented
 
-### Categories & navigation
-Sidebar tree: **Overview → JEE Main → JEE Advanced (Vinay Uppal Tests → Physics / Mathematics,
-Allen Full Mocks, + custom) → ISI → Settings**.
+### Categories & navigation (two levels)
 
-- JEE Main and ISI hold full-length mocks.
-- Vinay Uppal Tests holds subject-wise tests; subjects are separate leaf categories, so each
-  gets its own dashboard and all of them roll up into a combined one.
-- **New category…** creates any JEE Advanced category (teacher / institute / test series) and
-  lets you pick *full mocks*, *subject-wise*, or *mixed*, with initial subjects typed inline.
-  Custom categories can be renamed, have subjects added, or be deleted (with confirmation).
+**Principal category → subcategory.** Only subcategories accept tests.
+
+```
+ISI            → RSM                        (logs Math (Non routine))
+JEE Advanced   → Allen Full Mocks            (Maths, Physics, Chemistry)
+               → VU Mocks                   (Physics)
+JEE Mains      → Allen Full Mocks            (Maths, Physics, Chemistry)
+```
+
+- Each principal shows a nested list in the sidebar plus an inline **+ Add subcategory** row.
+- **Right-click any principal category** in the sidebar → *Add subcategory…*.
+  Right-click a subcategory → *Choose subjects logged…*, *Log a test here…*, Rename, Delete.
+- You can create your own principals (sidebar → *+ New principal category*) and any number of
+  subcategories under them, choose which subjects each subcategory logs, rename or delete them.
+  Built-in categories are protected from deletion; user-created ones delete with confirmation
+  (their tests go with them).
+
+### Subjects (4 by default, extendable)
+`Maths`, `Physics`, `Chemistry`, `Math (Non routine)` — add your own in
+**Settings → Subjects** (or inline from either category dialog). Each subcategory declares which
+subjects it logs, and logging a test records a **per-subject breakdown row**
+(max marks / obtained / questions / correct / incorrect, unattempted computed).
 
 ### Adding / editing a test
-Mandatory: name, date, total marks, obtained marks, total / correct / incorrect questions.
-**Unattempted is computed automatically** (`total − correct − incorrect`) and is read-only.
-Optional: time taken, rank, percentile, remarks.
+Mandatory: subcategory, name, date, total marks, obtained marks, total / correct / incorrect
+questions. **Unattempted is computed automatically** (`total − correct − incorrect`) and is
+read-only — both on the totals and per subject row.
+
+Optional fields are all free-typed text inputs (no spinner that swallows keyboard input):
+**Time taken (min)** — how long *you* took · **Test time (min)** — how long the paper allowed ·
+**Percentile** · **Rank ____ / ____** — your rank on the left, total who attempted on the right
+(stored as two numbers, shown as `42/12,500`) · remarks.
+
+A **Subject breakdown** table shows one editable row per subject mapped to the chosen
+subcategory, with a *Copy totals from subject breakdown* button. The calendar popup is fully
+styled in both themes so dates stay legible.
 
 Validation is enforced with readable inline errors:
 negative counts rejected · `correct + incorrect ≤ total` · `total marks > 0` · numeric marks ·
@@ -65,9 +88,23 @@ and marking schemes differ.
 Every card shows a clean empty state when no tests exist — never fake curves. Period filters:
 All time / 30d / 90d / 6m / 12m / This year.
 
+### Subject statistics — outside the mocks section
+Sidebar → **SUBJECTS → All subjects** and one entry per subject:
+
+- Per-subject KPIs: tests logged, average %, best, latest, accuracy, consistency (σ), average
+  marks, median %, last-5 average, average correct / incorrect / unattempted.
+- Two charts: the subject's own score progression, and *Average % by source subcategory*.
+- A **“Where these datapoints came from”** table listing every contributing entry:
+  date · mock test · subcategory · marks · max · % · correct · incorrect · unattempted.
+- All subjects compared: side-by-side bar chart, per-subject cards, and a summary table with a
+  *Logged by* column.
+
+Mock-level statistics stay exactly as before, scoped to their own category.
+
 ### Test history table
 Date · test · category/subject · marks · max · % · correct · incorrect · unattempted, with
-search, sorting (date, %, marks, name), row actions menu, and a details dialog.
+search, sorting (date, %, marks, name), row actions menu, and a details dialog that also shows
+test time, `rank/participants` and the subject breakdown.
 
 ### Data management (Settings)
 Backup database · restore from backup (with automatic `.pre-restore.bak` safety copy) ·
@@ -173,9 +210,12 @@ Design decisions worth knowing:
 
 ## 6. Status
 
-- ✅ 67 automated tests passing
-- ✅ Windows executable built and launched (`PE32+ GUI x86-64`, 65 MB)
-- ✅ Packaged app creates and uses `%LOCALAPPDATA%\MockTestTracker\mocktest_tracker.db`
-- ✅ Database schema (7 built-in categories) verified inside the packaged app
-- ⚠️ The `.exe` was built and smoke-tested under Wine on Linux; a final double-click check on
-  real Windows is recommended.
+- ✅ 93 automated tests passing (statistics, schema v2, migration v1→v2, CSV, backup, UI)
+- ✅ Schema v2: principals, subcategories, subjects, per-subject breakdown, time/test time,
+  rank + participants
+- ✅ Existing v1 databases upgrade automatically on first open (tests are re-homed onto the new
+  subcategories, nothing is lost)
+- ⚠️ `dist/MockTestTracker.exe` currently holds the **v1 build**. Re-run `build_windows.bat` on
+  Windows to package these v2 changes — the build script regenerates the icon, runs the full
+  test suite, then produces a new single-file exe.
+- ⚠️ A final double-click check on real Windows is recommended.

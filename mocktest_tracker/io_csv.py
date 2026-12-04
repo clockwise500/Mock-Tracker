@@ -30,7 +30,9 @@ EXPORT_COLUMNS = [
     "unattempted",
     "accuracy",
     "time_taken_min",
+    "test_time_min",
     "rank",
+    "participants",
     "percentile",
     "remarks",
 ]
@@ -46,7 +48,11 @@ _ALIASES = {
     "correct": {"correct", "correct questions", "correct answers", "right"},
     "incorrect": {"incorrect", "incorrect questions", "incorrect answers", "wrong"},
     "time_taken_min": {"time_taken_min", "time taken", "time", "duration", "duration min"},
+    "test_time_min": {"test_time_min", "test time", "time allowed", "allowed time",
+                      "total time", "paper time"},
     "rank": {"rank", "position"},
+    "participants": {"participants", "total appeared", "total attempted", "appeared",
+                     "out of", "total students"},
     "percentile": {"percentile"},
     "remarks": {"remarks", "notes", "comments", "observations"},
 }
@@ -94,7 +100,9 @@ def export_csv(db: Database, target: str | Path, records: Sequence[TestRecord] |
                     r.unattempted,
                     "" if r.accuracy is None else f"{r.accuracy:.2f}",
                     "" if r.time_taken_min is None else _num(r.time_taken_min),
+                    "" if r.test_time_min is None else _num(r.test_time_min),
                     "" if r.rank is None else r.rank,
+                    "" if r.participants is None else r.participants,
                     "" if r.percentile is None else _num(r.percentile),
                     r.remarks or "",
                 ]
@@ -174,32 +182,26 @@ def _find_category(db: Database, path: str) -> Category | None:
 
 
 def _create_path(db: Database, path: str) -> Category:
-    """Create missing categories along ``A / B / C`` and return the leaf."""
+    """Create missing categories along ``A / B / C`` and return the leaf.
+
+    Level 1 is a principal category; everything below it is a subcategory.
+    """
     parts = [p.strip() for p in path.split("/") if p.strip()]
-    parent_id: int | None = None
-    node: Category | None = None
-    for part in parts:
-        if parent_id is None:
-            # top level: map onto existing roots when possible
-            node = next(
-                (c for c in db.children(None) if c.name.lower() == part.lower()), None
-            )
-            if node is None:
-                raise ValidationError(
-                    f"Unknown exam “{part}”. Import only supports JEE Main, "
-                    "JEE Advanced and ISI at the top level."
-                )
-            parent_id = node.id
-            continue
-        node = next(
-            (c for c in db.children(parent_id) if c.name.lower() == part.lower()), None
+    if not parts:
+        raise ValidationError("Category path is empty.")
+    root = next(
+        (c for c in db.principals() if c.name.lower() == parts[0].lower()), None
+    )
+    if root is None:
+        root = db.create_principal(parts[0])
+    node = root
+    for part in parts[1:]:
+        found = next(
+            (c for c in db.children(node.id) if c.name.lower() == part.lower()), None
         )
-        if node is None:
-            ctype = "subject" if parent_id and db.category(parent_id) and \
-                db.category(parent_id).category_type in ("subject", "mixed") else "full"
-            node = db.create_category(part, parent_id, ctype)
-        parent_id = node.id
-    assert node is not None
+        if found is None:
+            found = db.create_subcategory(part, node.id)
+        node = found
     return node
 
 
@@ -283,7 +285,9 @@ def import_csv(
                 "correct": cell("correct"),
                 "incorrect": cell("incorrect"),
                 "time_taken_min": cell("time_taken_min") or None,
+                "test_time_min": cell("test_time_min") or None,
                 "rank": cell("rank") or None,
+                "participants": cell("participants") or None,
                 "percentile": cell("percentile") or None,
                 "remarks": cell("remarks") or None,
             }

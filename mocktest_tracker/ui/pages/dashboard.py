@@ -283,9 +283,7 @@ class DashboardPage(QWidget):
                 cat = db.category(r.category_id)
                 label = cat.name if cat else "Other"
                 parent = db.category(cat.parent_id) if cat and cat.parent_id else None
-                if parent and parent.name == "Vinay Uppal Tests":
-                    label = f"Vinay · {cat.name}"
-                cache[r.category_id] = label
+                cache[r.category_id] = f"{parent.name} · {cat.name}" if parent else label
             groups.setdefault(cache[r.category_id], []).append(r.percentage)
         if len(groups) < 2:
             self.chart_compare.set_data([], groups={})
@@ -308,6 +306,8 @@ class DashboardPage(QWidget):
             return
         for r in latest:
             cat = db.category(r.category_id)
+            parent = db.category(cat.parent_id) if cat and cat.parent_id else None
+            cat_label = f"{parent.name} · {cat.name}" if parent else (cat.name if cat else "—")
             row = QFrame()
             lay = QHBoxLayout(row)
             lay.setContentsMargins(0, 7, 0, 7)
@@ -320,7 +320,7 @@ class DashboardPage(QWidget):
             name = QLabel(r.test_name)
             name.setStyleSheet("font-weight: 600;")
             name.setMaximumWidth(240)
-            meta = QLabel(f"{cat.name if cat else '—'} · {r.test_date}")
+            meta = QLabel(f"{cat_label} · {r.test_date}")
             meta.setObjectName("Faint")
             col.addWidget(name)
             col.addWidget(meta)

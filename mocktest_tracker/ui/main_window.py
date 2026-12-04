@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -10,9 +10,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
-    QSizePolicy,
     QStackedWidget,
     QStatusBar,
     QVBoxLayout,
@@ -20,26 +21,36 @@ from PySide6.QtWidgets import (
 )
 
 from .. import config
-from ..database import Category
+from ..database import Category, ValidationError
 from . import icons
 from .app_state import AppState
-from .dialogs import NewCategoryDialog, TestDialog
-from .pages import CategoryPage, DashboardPage, SettingsPage
-from .theme import Palette, stylesheet
-from .widgets import Toast, divider, icon_button, primary_button
+from .dialogs import CategoryDialog, EditSubjectsDialog, TestDialog
+from .pages import CategoryPage, DashboardPage, SettingsPage, SubjectPage, SubjectsOverviewPage
+from .theme import stylesheet
+from .widgets import Toast, divider
 
-SIDEBAR_WIDTH = 246
+SIDEBAR_WIDTH = 252
+
+
+class NavItem(QPushButton):
+    """Sidebar entry that can host a context menu."""
+
+    def __init__(self, text: str, *, level: int = 0):
+        super().__init__(f"  {text}")
+        self.setObjectName("NavButton")
+        self.setCheckable(True)
+        self.setProperty("level", str(level))
+        self.setCursor(Qt.PointingHandCursor)
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
 
 
 class Sidebar(QWidget):
-    """Vertical navigation built from the live category tree."""
-
     def __init__(self, state: AppState, main: "MainWindow"):
         super().__init__()
         self.state = state
         self.main = main
         self.setObjectName("Sidebar")
-        # QWidget subclasses ignore background stylesheet rules unless this is set
+        # QWidget subclasses ignore background rules from a stylesheet without this
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setAutoFillBackground(True)
         self.setFixedWidth(SIDEBAR_WIDTH)
@@ -51,7 +62,6 @@ class Sidebar(QWidget):
         root.setContentsMargins(12, 14, 12, 10)
         root.setSpacing(6)
 
-        # -------------------------------------------------------------- brand
         brand = QHBoxLayout()
         brand.setSpacing(10)
         logo = QLabel()
@@ -70,7 +80,6 @@ class Sidebar(QWidget):
         root.addLayout(brand)
         root.addSpacing(8)
 
-        # --------------------------------------------------------------- nav
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
@@ -82,95 +91,146 @@ class Sidebar(QWidget):
         scroll.setWidget(nav_host)
         root.addWidget(scroll, 1)
 
-        # ------------------------------------------------------------- footer
         root.addWidget(divider())
-        self.add_button = QPushButton("  Add a test")
+        self.add_button = QPushButton("  Log a test")
         self.add_button.setObjectName("Primary")
         self.add_button.setCursor(Qt.PointingHandCursor)
-        self.add_button.setIcon(icons.icon("plus", "#FFFFFF", 16))
-        self.add_button.setIconSize(QSize(16, 16))
         self.add_button.clicked.connect(self.main.quick_add)
         root.addWidget(self.add_button)
-        self.add_button.setVisible(False)
 
-        foot = QHBoxLayout()
-        foot.setSpacing(4)
         self.theme_btn = QPushButton("  Theme")
         self.theme_btn.setObjectName("NavButton")
         self.theme_btn.setCursor(Qt.PointingHandCursor)
         self.theme_btn.clicked.connect(self.main.toggle_theme)
-        foot.addWidget(self.theme_btn, 1)
-        root.addLayout(foot)
+        root.addWidget(self.theme_btn)
 
     # ------------------------------------------------------------------ build
     def rebuild(self) -> None:
-        # clear
         while self.nav.count():
             item = self.nav.takeAt(0)
             w = item.widget()
             if w:
-                self._group.removeButton(w)
+                if isinstance(w, QPushButton):
+                    self._group.removeButton(w)
                 w.deleteLater()
         self._buttons.clear()
-        p = self.state.palette
 
-        self._add_nav("dashboard", "Overview", "dashboard", level=0)
-        for root_cat in self.state.db.category_tree():
-            if root_cat.archived:
-                continue
-            self._add_nav(f"cat:{root_cat.id}", root_cat.name, self._root_icon(root_cat), 0)
-            for child in root_cat.children:
-                if child.archived:
-                    continue
-                if child.children:
-                    self._add_nav(f"cat:{child.id}", child.name, "folder", 1)
-                    for leaf in child.children:
-                        self._add_nav(f"cat:{leaf.id}", leaf.name, "file", 2)
-                else:
-                    self._add_nav(f"cat:{child.id}", child.name, "file", 1)
-            if root_cat.key == "jee_advanced":
-                self._add_new_category()
-        self._add_nav("settings", "Settings", "settings", 0)
+        self._add_nav("dashboard", "Overview", "dashboard", 0, icon="dashboard")
+
+        self._section("EXAM CATEGORIES")
+        for principal in self.state.db.principals():
+            key = f"cat:{principal.id}"
+            self._add_nav(key, principal.name, "atom", 0, icon="layers", category=principal)
+            for child in self.state.db.children(principal.id):
+                self._add_nav(
+                    f"cat:{child.id}", child.name, "file", 1, icon="file", category=child
+                )
+            self._add_new_sub(principal)
+        self._add_new_principal()
+
+        self._section("SUBJECTS")
+        self._add_nav("subjects", "All subjects", "grid", 0, icon="grid")
+        for subject in self.state.db.subjects():
+            self._add_nav(
+                f"subject:{subject.id}", subject.name, "book", 1,
+                icon="book", color=subject.color,
+            )
+
+        self._section("")
+        self._add_nav("settings", "Settings", "settings", 0, icon="settings")
         self.nav.addStretch(1)
-        self._refresh_icons(p)
+        self._refresh_icons(self.state.palette)
 
-    def _root_icon(self, cat: Category) -> str:
-        return {
-            "jee_main": "file",
-            "jee_advanced": "atom",
-            "isi": "book",
-        }.get(cat.key, "folder")
+    def _section(self, title: str) -> None:
+        if title:
+            lbl = QLabel(title)
+            lbl.setObjectName("SidebarSection")
+            self.nav.addWidget(lbl)
+        else:
+            self.nav.addSpacing(4)
 
-    def _add_nav(self, key: str, text: str, icon_name: str, level: int) -> None:
-        btn = QPushButton(f"  {text}")
-        btn.setObjectName("NavButton")
-        btn.setCheckable(True)
-        btn.setProperty("level", str(level))
-        btn.setProperty("iconName", icon_name)
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setChecked(False)
+    def _add_nav(self, key: str, text: str, fallback_icon: str, level: int,
+                 *, icon: str | None = None, category: Category | None = None,
+                 color: str | None = None) -> NavItem:
+        btn = NavItem(text, level=level)
+        btn.setProperty("iconName", icon or fallback_icon)
+        btn.setProperty("dotColor", color or "")
         btn.clicked.connect(lambda _=False, k=key: self.main.navigate(k))
+        if category is not None:
+            btn.setContextMenuHandler = None
+            btn.customContextMenuRequested.connect(
+                lambda pos, c=category, b=btn: self._category_menu(c, b, pos)
+            )
         self._group.addButton(btn)
         self.nav.addWidget(btn)
         self._buttons[key] = btn
+        return btn
 
-    def _add_new_category(self) -> None:
-        btn = QPushButton("  New category…")
+    def _add_new_sub(self, principal: Category) -> None:
+        btn = QPushButton("  + Add subcategory")
         btn.setObjectName("NavButton")
         btn.setProperty("level", "1")
         btn.setCursor(Qt.PointingHandCursor)
-        btn.clicked.connect(self.main.new_category)
+        btn.setStyleSheet(
+            f"color: {self.state.palette.sidebar_muted}; font-size: 11.5px; text-align: left;"
+        )
+        btn.clicked.connect(lambda _=False, p=principal: self.main.new_subcategory(p.id))
         self.nav.addWidget(btn)
 
-    def _refresh_icons(self, p: Palette) -> None:
-        muted = p.sidebar_muted
+    def _add_new_principal(self) -> None:
+        btn = QPushButton("  + New principal category")
+        btn.setObjectName("NavButton")
+        btn.setProperty("level", "0")
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setStyleSheet(
+            f"color: {self.state.palette.sidebar_muted}; font-size: 11.5px; text-align: left;"
+        )
+        btn.clicked.connect(self.main.new_principal)
+        self.nav.addWidget(btn)
+
+    # ----------------------------------------------------------------- menus
+    def _category_menu(self, category: Category, btn: QPushButton, pos: QPoint) -> None:
+        p = self.state.palette
+        menu = QMenu(self)
+        if category.is_principal:
+            menu.addAction(
+                icons.icon("plus", p.text_muted, 16), "Add subcategory…",
+                lambda: self.main.new_subcategory(category.id),
+            )
+            menu.addSeparator()
+        else:
+            menu.addAction(
+                icons.icon("list", p.text_muted, 16), "Choose subjects logged…",
+                lambda: self.main.edit_subjects(category.id),
+            )
+            menu.addAction(
+                icons.icon("plus", p.text_muted, 16), "Log a test here…",
+                lambda: self.main.quick_add_for(category.id),
+            )
+            menu.addSeparator()
+        menu.addAction(
+            icons.icon("edit", p.text_muted, 16), "Rename…",
+            lambda: self.main.rename_category(category.id),
+        )
+        if not category.is_builtin:
+            menu.addAction(
+                icons.icon("trash", p.danger, 16), "Delete…",
+                lambda: self.main.delete_category(category.id),
+            )
+        menu.exec(btn.mapToGlobal(pos))
+
+    # ----------------------------------------------------------------- icons
+    def _refresh_icons(self, p) -> None:
         for key, btn in self._buttons.items():
             name = btn.property("iconName") or "file"
-            btn.setIcon(icons.icon(name, muted, 17))
+            dot = btn.property("dotColor")
+            color = p.sidebar_muted
+            btn.setIcon(icons.icon(name, color, 17))
             btn.setIconSize(QSize(17, 17))
         self.add_button.setIcon(icons.icon("plus", "#FFFFFF", 16))
+        self.add_button.setIconSize(QSize(16, 16))
         self.theme_btn.setIcon(
-            icons.icon("moon" if p.name == "light" else "sun", muted, 16)
+            icons.icon("moon" if p.name == "light" else "sun", p.sidebar_muted, 16)
         )
         self.theme_btn.setIconSize(QSize(16, 16))
         self.theme_btn.setText("  Dark mode" if p.name == "light" else "  Light mode")
@@ -189,11 +249,10 @@ class MainWindow(QMainWindow):
         self._pages: dict[str, QWidget] = {}
         self._current_key = "dashboard"
         self.setWindowTitle(f"{config.APP_NAME} — {config.APP_VERSION}")
-        icon_file = config.icon_path()
-        if icon_file.exists():
-            self.setWindowIcon(QIcon(str(icon_file)))
-        self.resize(1320, 860)
-        self.setMinimumSize(1040, 660)
+        if config.icon_path().exists():
+            self.setWindowIcon(QIcon(str(config.icon_path())))
+        self.resize(1360, 880)
+        self.setMinimumSize(1060, 680)
 
         central = QWidget()
         central.setObjectName("RootStack")
@@ -210,67 +269,62 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.stack, 1)
 
         self.status = QStatusBar()
-        self.status.setSizeGripEnabled(False)
         self.setStatusBar(self.status)
         self.status_label = QLabel("")
         self.status.addPermanentWidget(self.status_label)
 
         self.toast = Toast(central)
 
-        # signals
         self.state.signals.theme_changed.connect(self.apply_theme)
-        self.state.signals.data_changed.connect(self.refresh_sidebar_counts)
-        self.state.signals.category_changed.connect(self._rebuild_sidebar)
+        self.state.signals.data_changed.connect(self._on_data_changed)
+        self.state.signals.category_changed.connect(lambda: self._rebuild_sidebar())
         self.state.signals.toast.connect(self._show_toast)
-        self.state.signals.navigate.connect(lambda cid: self.navigate(f"cat:{cid}"))
 
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.quick_add)
-        QShortcut(QKeySequence("Ctrl+1"), self, activated=lambda: self.navigate("dashboard"))
-        QShortcut(QKeySequence("Ctrl+2"), self, activated=lambda: self.navigate("settings"))
         QShortcut(QKeySequence("Ctrl+D"), self, activated=self.toggle_theme)
 
-        self.apply_theme(self.state.theme)
+        self.apply_theme(self.state.theme, notify=False)
         self._rebuild_sidebar()
         self.navigate("dashboard")
         self._restore_geometry()
 
     # ---------------------------------------------------------------- theme
-    def apply_theme(self, theme: str) -> None:
+    def apply_theme(self, theme: str, notify: bool = True) -> None:
         p = self.state.palette
         self.setStyleSheet(stylesheet(p))
         icons.clear_cache()
-        self.sidebar._refresh_icons(p)
-        # rebuild sidebar so icons paint in the new colours
-        self._rebuild_sidebar(keep=True)
+        self._rebuild_sidebar()
         for page in self._pages.values():
             if hasattr(page, "set_palette"):
                 page.set_palette(p)
-        self.toast.show_message(f"{theme.capitalize()} mode enabled", "info", p, 1600)
+        if notify:
+            self.toast.show_message(f"{theme.capitalize()} mode enabled", "info", p, 1500)
 
-    # ------------------------------------------------------------- navigation
-    def _rebuild_sidebar(self, keep: bool = False) -> None:
+    # ------------------------------------------------------------ navigation
+    def _rebuild_sidebar(self) -> None:
         key = self._current_key
         self.sidebar.rebuild()
         self.sidebar.select(key)
         self._prune_missing_pages()
 
     def _prune_missing_pages(self) -> None:
-        valid = set(self.sidebar._buttons)
         for key in list(self._pages):
             if key.startswith("cat:"):
-                cid = int(key.split(":")[1])
-                if self.state.db.category(cid) is None:
+                if self.state.db.category(int(key.split(":")[1])) is None:
                     page = self._pages.pop(key)
                     self.stack.removeWidget(page)
                     page.deleteLater()
-        if self._current_key not in valid and self._current_key.startswith("cat:"):
-            self.navigate("dashboard")
+            elif key.startswith("subject:"):
+                if self.state.db.subject(int(key.split(":")[1])) is None:
+                    page = self._pages.pop(key)
+                    self.stack.removeWidget(page)
+                    page.deleteLater()
 
-    def refresh_sidebar_counts(self) -> None:
-        # counts live inside pages; refresh the visible one lazily
+    def _on_data_changed(self) -> None:
         page = self._pages.get(self._current_key)
         if hasattr(page, "refresh"):
             page.refresh()
+        self._update_status()
 
     def _page_for(self, key: str) -> QWidget:
         if key in self._pages:
@@ -279,9 +333,12 @@ class MainWindow(QMainWindow):
             page = DashboardPage(self.state)
         elif key == "settings":
             page = SettingsPage(self.state)
+        elif key == "subjects":
+            page = SubjectsOverviewPage(self.state)
+        elif key.startswith("subject:"):
+            page = SubjectPage(self.state, int(key.split(":")[1]))
         elif key.startswith("cat:"):
-            cid = int(key.split(":")[1])
-            page = CategoryPage(self.state, cid)
+            page = CategoryPage(self.state, int(key.split(":")[1]))
         else:
             page = DashboardPage(self.state)
         self._pages[key] = page
@@ -298,32 +355,100 @@ class MainWindow(QMainWindow):
         if hasattr(page, "refresh"):
             page.refresh()
         self._update_status()
-        p = self.state.palette
-        icons_ = self.sidebar._buttons.get(key)
-        if icons_:
-            icons_.setIcon(icons.icon(icons_.property("iconName") or "file", "#FFFFFF", 17))
 
     def _update_status(self) -> None:
         db = self.state.db
-        total = db.test_count()
-        self.status_label.setText(f"{total} tests · database: {db.path}")
+        self.status_label.setText(f"{db.test_count()} tests · {db.path}")
 
-    # ---------------------------------------------------------------- actions
+    # --------------------------------------------------------------- actions
     def quick_add(self) -> None:
         default_id = None
         if self._current_key.startswith("cat:"):
-            default_id = int(self._current_key.split(":")[1])
-        dlg = TestDialog(self.state.db, self.state.palette, default_category_id=default_id, parent=self)
+            cid = int(self._current_key.split(":")[1])
+            cat = self.state.db.category(cid)
+            if cat and cat.accepts_tests:
+                default_id = cid
+        self._open_test_dialog(default_id)
+
+    def quick_add_for(self, category_id: int) -> None:
+        self._open_test_dialog(category_id)
+
+    def _open_test_dialog(self, category_id: int | None) -> None:
+        dlg = TestDialog(
+            self.state.db, self.state.palette,
+            default_category_id=category_id, parent=self,
+        )
         if dlg.exec() and dlg.saved:
-            self.state.notify("Test added")
+            self.state.notify("Test saved")
             self.state.notify_data_changed()
 
-    def new_category(self) -> None:
-        dlg = NewCategoryDialog(self.state.db, self.state.palette, parent=self)
+    def new_principal(self) -> None:
+        dlg = CategoryDialog(self.state.db, self.state.palette, parent=self)
         if dlg.exec() and dlg.created:
             self.state.notify(f"Category “{dlg.created.name}” created")
-            self.state.signals.category_changed.emit()
+            self.state.notify_data_changed()
             self.navigate(f"cat:{dlg.created.id}")
+
+    def new_subcategory(self, principal_id: int) -> None:
+        parent = self.state.db.category(principal_id)
+        if parent is None:
+            return
+        dlg = CategoryDialog(
+            self.state.db, self.state.palette, parent_category=parent, parent=self
+        )
+        if dlg.exec() and dlg.created:
+            self.state.notify(f"Subcategory “{dlg.created.name}” created")
+            self.state.notify_data_changed()
+            self.navigate(f"cat:{dlg.created.id}")
+
+    def edit_subjects(self, category_id: int) -> None:
+        cat = self.state.db.category(category_id)
+        if cat is None:
+            return
+        dlg = EditSubjectsDialog(self.state.db, self.state.palette, cat, self)
+        if dlg.exec() and dlg.saved:
+            self.state.notify("Subjects updated")
+            self.state.notify_data_changed()
+
+    def rename_category(self, category_id: int) -> None:
+        from PySide6.QtWidgets import QInputDialog
+
+        cat = self.state.db.category(category_id)
+        if cat is None:
+            return
+        name, ok = QInputDialog.getText(self, "Rename", "New name:", text=cat.name)
+        if not ok or not name.strip():
+            return
+        try:
+            self.state.db.rename_category(category_id, name)
+        except ValidationError as exc:
+            QMessageBox.warning(self, "Could not rename", "\n".join(exc.errors))
+            return
+        self.state.notify("Renamed")
+        self.state.notify_data_changed()
+
+    def delete_category(self, category_id: int) -> None:
+        cat = self.state.db.category(category_id)
+        if cat is None:
+            return
+        count = len(self.state.db.tests(category_id, include_children=True))
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Delete category")
+        box.setText(f"Delete “{cat.name}” and its {count} test(s)?")
+        box.setInformativeText("This cannot be undone. Consider backing up first.")
+        box.setStandardButtons(QMessageBox.Cancel | QMessageBox.Yes)
+        box.button(QMessageBox.Yes).setText("Delete")
+        if box.exec() != QMessageBox.Yes:
+            return
+        try:
+            self.state.db.delete_category(category_id)
+        except ValidationError as exc:
+            QMessageBox.warning(self, "Cannot delete", "\n".join(exc.errors))
+            return
+        self.state.notify("Deleted", "info")
+        self.state.notify_data_changed()
+        self.navigate("dashboard")
 
     def toggle_theme(self) -> None:
         self.state.toggle_theme()
@@ -338,16 +463,14 @@ class MainWindow(QMainWindow):
         if geo:
             try:
                 w, h = (int(x) for x in geo.split("x"))
-                if w >= 1040 and h >= 660:
+                if w >= 1060 and h >= 680:
                     self.resize(w, h)
             except Exception:
                 pass
 
     def closeEvent(self, event) -> None:  # noqa: N802
         try:
-            self.state.db.set_setting(
-                "window_geometry", f"{self.width()}x{self.height()}"
-            )
+            self.state.db.set_setting("window_geometry", f"{self.width()}x{self.height()}")
         except Exception:
             pass
         super().closeEvent(event)

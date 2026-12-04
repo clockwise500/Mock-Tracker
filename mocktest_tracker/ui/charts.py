@@ -380,7 +380,12 @@ class ChartCard(QFrame):
     def refresh(self) -> None:
         p = self._palette_proxy()
         self._icon.setPixmap(icons.pixmap(self._icon_name, p.accent, 17))
-        if not self._data:
+        groups = self._extra.get("groups") or {}
+        # comparison charts carry their data in ``groups``, not in records
+        has_data = bool(self._data)
+        if self._renderer is draw_category_comparison:
+            has_data = len(groups) >= 2
+        if not has_data:
             self.stack.setCurrentIndex(1)
             return
         self.stack.setCurrentIndex(0)
