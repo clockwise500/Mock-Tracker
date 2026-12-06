@@ -436,7 +436,7 @@ QCheckBox::indicator:checked {{
 }}
 
 /* ---------------------------------------------------------------- tables */
-QTableView {{
+QTableWidget {{
     background: {p.surface};
     border: 1px solid {p.border};
     border-radius: 12px;
@@ -445,11 +445,11 @@ QTableView {{
     selection-color: {p.text};
     alternate-background-color: {p.surface_alt};
 }}
-QTableView::item {{
+QTableWidget::item {{
     padding: 8px 10px;
     border-bottom: 1px solid {p.border};
 }}
-QTableView::item:selected {{
+QTableWidget::item:selected {{
     background: {p.accent_soft};
     color: {p.text};
 }}

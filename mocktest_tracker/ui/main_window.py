@@ -112,6 +112,7 @@ class Sidebar(QWidget):
             if w:
                 if isinstance(w, QPushButton):
                     self._group.removeButton(w)
+                w.hide()
                 w.deleteLater()
         self._buttons.clear()
 
@@ -304,8 +305,11 @@ class MainWindow(QMainWindow):
     def _rebuild_sidebar(self) -> None:
         key = self._current_key
         self.sidebar.rebuild()
-        self.sidebar.select(key)
         self._prune_missing_pages()
+        if key.startswith("cat:") and key not in self._pages:
+            self.navigate("dashboard")
+        else:
+            self.sidebar.select(key)
 
     def _prune_missing_pages(self) -> None:
         for key in list(self._pages):
@@ -386,7 +390,7 @@ class MainWindow(QMainWindow):
         dlg = CategoryDialog(self.state.db, self.state.palette, parent=self)
         if dlg.exec() and dlg.created:
             self.state.notify(f"Category “{dlg.created.name}” created")
-            self.state.notify_data_changed()
+            self.state.notify_navigation_changed()
             self.navigate(f"cat:{dlg.created.id}")
 
     def new_subcategory(self, principal_id: int) -> None:
@@ -398,7 +402,7 @@ class MainWindow(QMainWindow):
         )
         if dlg.exec() and dlg.created:
             self.state.notify(f"Subcategory “{dlg.created.name}” created")
-            self.state.notify_data_changed()
+            self.state.notify_navigation_changed()
             self.navigate(f"cat:{dlg.created.id}")
 
     def edit_subjects(self, category_id: int) -> None:
@@ -408,7 +412,7 @@ class MainWindow(QMainWindow):
         dlg = EditSubjectsDialog(self.state.db, self.state.palette, cat, self)
         if dlg.exec() and dlg.saved:
             self.state.notify("Subjects updated")
-            self.state.notify_data_changed()
+            self.state.notify_navigation_changed()
 
     def rename_category(self, category_id: int) -> None:
         from PySide6.QtWidgets import QInputDialog
@@ -460,8 +464,7 @@ class MainWindow(QMainWindow):
         self.state.notify(
             f"Deleted “{cat.name}”" + (f" and {removed} test(s)" if removed else ""), "info"
         )
-        self.state.notify_data_changed()
-        self.navigate("dashboard")
+        self.state.notify_navigation_changed()
 
     def toggle_theme(self) -> None:
         self.state.toggle_theme()

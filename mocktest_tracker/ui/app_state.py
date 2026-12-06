@@ -40,5 +40,9 @@ class AppState:
     def notify_data_changed(self) -> None:
         self.signals.data_changed.emit()
 
+    def notify_navigation_changed(self) -> None:
+        self.signals.category_changed.emit()
+        self.notify_data_changed()
+
     def notify(self, message: str, kind: str = "success") -> None:
         self.signals.toast.emit(message, kind)

@@ -13,6 +13,7 @@ import pytest
 from mocktest_tracker import io_csv
 from mocktest_tracker.database import (
     Database,
+    SCHEMA_VERSION,
     TestSubject,
     ValidationError,
     validate_test,
@@ -31,7 +32,7 @@ def test_new_database_is_completely_empty(db):
 
 
 def test_schema_version_is_current(db):
-    assert int(db.get_setting("schema_version")) == 2
+    assert int(db.get_setting("schema_version")) == SCHEMA_VERSION
 
 
 def test_reopening_an_empty_database_stays_empty(tmp_path):
@@ -262,6 +263,29 @@ def test_subject_entries_attribution(db, tree):
     assert [rec.test_name for rec, _ in ranged] == ["Main Mock"]
 
 
+def test_upgrade_recovers_totals_only_mocks_for_one_mapped_subject(db, tree):
+    inferred = db.add_test(payload(tree["adv_vu"], test_name="Totals only"))
+    db.add_test(payload(tree["adv_allen"], test_name="Multiple subjects"))
+    db.add_test(payload(tree["adv_vu"], subject="Maths", test_name="Conflicting subject"))
+    explicit = db.add_test(payload(
+        tree["adv_vu"], test_name="Explicit breakdown",
+        subjects=[{
+            "subject_id": tree["physics"], "total_marks": 100, "obtained_marks": 82,
+        }],
+    ))
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM test_subjects WHERE test_id = ?", (inferred.id,))
+    db.set_setting("schema_version", "2")
+    db.close()
+
+    with Database(db.path) as reopened:
+        entries = {test.id: row for test, row in reopened.subject_entries(tree["physics"])}
+        assert set(entries) == {inferred.id, explicit.id}
+        assert entries[inferred.id].obtained_marks == inferred.obtained_marks
+        assert entries[explicit.id].obtained_marks == 82
+        assert reopened.subject_entry_counts() == {tree["physics"]: 2}
+
+
 # --------------------------------------------------------------------------- #
 # Categories & subjects: create + delete everything
 # --------------------------------------------------------------------------- #
@@ -482,7 +506,7 @@ def test_migrates_v1_database_preserving_records(tmp_path):
 
     db = Database(path)
     try:
-        assert int(db.get_setting("schema_version")) == 2
+        assert int(db.get_setting("schema_version")) == SCHEMA_VERSION
         # an upgrade keeps the user's existing tracks, their tests, and creates
         # only the subjects those tests actually used
         assert len(db.principals()) == 3

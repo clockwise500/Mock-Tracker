@@ -31,7 +31,7 @@ from typing import Any, Iterable, Iterator, Sequence
 
 from . import config
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 CATEGORY_TYPES = ("full", "subject", "mixed")
 SUBJECT_COLORS = [
@@ -535,7 +535,26 @@ def _migration_2(conn: sqlite3.Connection) -> None:
             )
 
 
-MIGRATIONS = {1: _migration_1, 2: _migration_2}
+def _migration_3(conn: sqlite3.Connection) -> None:
+    """Recover totals-only mocks when one mapped subject accounts for the score."""
+    conn.execute(
+        """INSERT INTO test_subjects(test_id, subject_id, total_marks, obtained_marks,
+                                     total_questions, correct, incorrect)
+           SELECT t.id, cs.subject_id, t.total_marks, t.obtained_marks,
+                  t.total_questions, t.correct, t.incorrect
+           FROM tests t
+           JOIN (
+               SELECT category_id, MIN(subject_id) AS subject_id
+               FROM category_subjects GROUP BY category_id HAVING COUNT(*) = 1
+           ) cs ON cs.category_id = t.category_id
+           JOIN subjects s ON s.id = cs.subject_id
+           WHERE NOT EXISTS (SELECT 1 FROM test_subjects ts WHERE ts.test_id = t.id)
+             AND (t.subject IS NULL OR trim(t.subject) = '' OR
+                  trim(t.subject) = s.name COLLATE NOCASE)"""
+    )
+
+
+MIGRATIONS = {1: _migration_1, 2: _migration_2, 3: _migration_3}
 
 
 # --------------------------------------------------------------------------- #
@@ -976,8 +995,10 @@ class Database:
     def add_test(self, data: dict[str, Any] | TestRecord) -> TestRecord:
         payload = data if isinstance(data, dict) else _record_to_dict(data)
         rec = validate_test(payload)
-        if self.category(rec.category_id) is None:
+        category = self.category(rec.category_id)
+        if category is None:
             raise ValidationError("Please choose a valid subcategory for this test.")
+        self._fill_single_subject(rec, category)
         with self.transaction() as conn:
             cur = conn.execute(
                 """INSERT INTO tests(category_id, subject, test_name, test_date,
@@ -994,6 +1015,22 @@ class Database:
             new_id = int(cur.lastrowid)
             self._write_subjects(conn, new_id, rec.subjects)
         return self.test(new_id)  # type: ignore[return-value]
+
+    @staticmethod
+    def _fill_single_subject(rec: TestRecord, category: Category) -> None:
+        if rec.subjects or len(category.subjects) != 1:
+            return
+        subject = category.subjects[0]
+        if rec.subject and rec.subject.strip().lower() != subject.name.lower():
+            return
+        rec.subjects = [
+            TestSubject(
+                subject_id=subject.id, subject_name=subject.name,
+                total_marks=rec.total_marks, obtained_marks=rec.obtained_marks,
+                total_questions=rec.total_questions, correct=rec.correct,
+                incorrect=rec.incorrect,
+            )
+        ]
 
     def _write_subjects(self, conn: sqlite3.Connection, test_id: int,
                         subjects: Sequence[TestSubject]) -> None:
@@ -1014,8 +1051,10 @@ class Database:
             raise ValidationError("Test record no longer exists.")
         payload = data if isinstance(data, dict) else _record_to_dict(data)
         rec = validate_test(payload)
-        if self.category(rec.category_id) is None:
+        category = self.category(rec.category_id)
+        if category is None:
             raise ValidationError("Please choose a valid subcategory for this test.")
+        self._fill_single_subject(rec, category)
         with self.transaction() as conn:
             conn.execute(
                 """UPDATE tests SET category_id=?, subject=?, test_name=?, test_date=?,
@@ -1171,7 +1210,7 @@ class Database:
                 pass
             self.conn.commit()
             src.backup(self.conn)
-            self.conn.commit()
+            self._migrate()
         finally:
             src.close()
 

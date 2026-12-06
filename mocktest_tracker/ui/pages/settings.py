@@ -450,7 +450,7 @@ class SettingsPage(QWidget):
         dlg = CategoryDialog(self.state.db, self.state.palette, parent=self)
         if dlg.exec() and dlg.created:
             self.state.notify(f"Category “{dlg.created.name}” created")
-            self.state.notify_data_changed()
+            self.state.notify_navigation_changed()
 
     def add_subcategory(self, principal_id: int) -> None:
         parent = self.state.db.category(principal_id)
@@ -461,7 +461,7 @@ class SettingsPage(QWidget):
         )
         if dlg.exec() and dlg.created:
             self.state.notify(f"Subcategory “{dlg.created.name}” created")
-            self.state.notify_data_changed()
+            self.state.notify_navigation_changed()
 
     def edit_subjects(self, category_id: int) -> None:
         cat = self.state.db.category(category_id)
@@ -470,7 +470,7 @@ class SettingsPage(QWidget):
         dlg = EditSubjectsDialog(self.state.db, self.state.palette, cat, self)
         if dlg.exec() and dlg.saved:
             self.state.notify("Subjects updated")
-            self.state.notify_data_changed()
+            self.state.notify_navigation_changed()
 
     def add_subject(self) -> None:
         name, ok = QInputDialog.getText(self, "New subject", "Subject name:")
@@ -482,7 +482,7 @@ class SettingsPage(QWidget):
             QMessageBox.warning(self, "Could not add subject", "\n".join(exc.errors))
             return
         self.state.notify(f"Subject “{name.strip()}” added")
-        self.state.notify_data_changed()
+        self.state.notify_navigation_changed()
 
     def rename_subject(self, subject_id: int) -> None:
         subject = self.state.db.subject(subject_id)
@@ -571,4 +571,4 @@ class SettingsPage(QWidget):
         self.state.notify(
             f"Deleted “{cat.name}”" + (f" and {removed} test(s)" if removed else ""), "info"
         )
-        self.state.notify_data_changed()
+        self.state.notify_navigation_changed()

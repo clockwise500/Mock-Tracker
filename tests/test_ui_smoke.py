@@ -257,6 +257,45 @@ def test_sidebar_offers_delete_on_every_category(state):
     assert any("Add subcategory" in lbl for lbl in captured[0])
 
 
+@pytest.mark.parametrize("source", ["sidebar", "settings"])
+def test_category_deletion_refreshes_navigation(state, monkeypatch, source):
+    from PySide6.QtWidgets import QMessageBox
+
+    from mocktest_tracker.ui.main_window import MainWindow
+
+    ids = build_tree(state.db)
+    win = MainWindow(state)
+    sub_key = f"cat:{ids['adv_vu']}"
+    principal_key = f"cat:{ids['jee_advanced']}"
+    sibling_key = f"cat:{ids['adv_allen']}"
+    win.navigate(sub_key)
+    win.navigate("settings")
+    settings = win.stack.currentWidget()
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Yes)
+    if source == "sidebar":
+        win.navigate(sub_key)
+        delete = win.delete_category
+    else:
+        delete = settings.delete_category
+
+    try:
+        delete(ids["adv_vu"])
+        assert sub_key not in win.sidebar._buttons
+        assert sibling_key in win.sidebar._buttons
+        assert settings.cat_rows.count() == 6
+        assert win.stack.currentWidget() is win._pages[
+            "dashboard" if source == "sidebar" else "settings"
+        ]
+
+        delete(ids["jee_advanced"])
+        assert principal_key not in win.sidebar._buttons
+        assert sibling_key not in win.sidebar._buttons
+        assert f"cat:{ids['isi']}" in win.sidebar._buttons
+        assert settings.cat_rows.count() == 4
+    finally:
+        win.close()
+
+
 def test_deleting_every_category_returns_to_empty(state):
     """Requirement 2 + 1: the user can delete their way back to a clean slate."""
     from mocktest_tracker.ui.main_window import MainWindow
@@ -340,6 +379,7 @@ def test_test_dialog_needs_a_category_first(state):
 
 def test_test_dialog_validation_and_save(state):
     from mocktest_tracker.ui.dialogs import TestDialog
+    from mocktest_tracker.ui.pages import SubjectPage
 
     ids = seed(state.db, 1)
     dlg = TestDialog(state.db, state.palette, default_category_id=ids["isi_rsm"])
@@ -366,6 +406,16 @@ def test_test_dialog_validation_and_save(state):
     saved = state.db.test(dlg.saved.id)
     assert saved.unattempted == 1
     assert saved.percentage == 50.0
+    page = SubjectPage(state, ids["nonroutine"])
+    assert page.cards[0].value.text() == "1"
+    assert page.table.item(0, 1).text() == "RSM Mock 1"
+
+    state.db.set_category_subjects(ids["isi_rsm"], [])
+    edit = TestDialog(state.db, state.palette, record=saved)
+    edit.name_edit.setText("RSM Mock 1 (renamed)")
+    edit._save()
+    page.refresh()
+    assert page.table.item(0, 1).text() == "RSM Mock 1 (renamed)"
 
 
 def test_dialog_optional_fields_accept_typed_text(state):

@@ -193,8 +193,8 @@ class SubjectPage(QWidget):
 
         self.empty = EmptyState(
             "No data for this subject yet",
-            "Log a test in a subcategory that includes this subject and its "
-            "breakdown will appear here.",
+            "Assign this subject to a subcategory. For mocks covering several subjects, "
+            "enter a breakdown when logging or editing the mock.",
             icon_name="book",
         )
         self.root.addWidget(self.empty)

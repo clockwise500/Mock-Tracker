@@ -486,9 +486,20 @@ class TestDialog(QDialog):
     def _on_category_changed(self) -> None:
         cid = self.category_combo.currentData()
         cat = self._cat_map.get(cid) if cid else None
-        subjects = cat.subjects if cat else []
+        subjects = list(cat.subjects) if cat else []
         existing = self.record.subjects if (self.is_edit and self.record) else ()
+        if cat and self.record and cid == self.record.category_id:
+            mapped_ids = {s.id for s in subjects}
+            for entry in existing:
+                if entry.subject_id not in mapped_ids:
+                    subject = self.db.subject(entry.subject_id)
+                    if subject:
+                        subjects.append(subject)
         self.breakdown.set_subjects(subjects, existing or ())
+        if len(subjects) == 1:
+            self.breakdown.hint.setText("Leave the breakdown blank to use the overall totals.")
+        elif len(subjects) > 1:
+            self.breakdown.hint.setText("Fill in each covered subject to include it in statistics.")
 
     def _populate(self, rec: TestRecord) -> None:
         self._select_category(rec.category_id)
@@ -547,6 +558,7 @@ class TestDialog(QDialog):
     def _payload(self) -> dict[str, Any]:
         return {
             "category_id": self.category_combo.currentData(),
+            "subject": self.record.subject if self.record else None,
             "test_name": self.name_edit.text(),
             "test_date": self.date_edit.date().toString("yyyy-MM-dd"),
             "total_marks": self.total_marks.text().strip(),
