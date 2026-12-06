@@ -1,3 +1,3 @@
-"""MockTest Tracker — an offline desktop log for JEE / ISI mock tests."""
+"""MockTest Tracker — an offline desktop log for mock tests and practice papers."""
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"

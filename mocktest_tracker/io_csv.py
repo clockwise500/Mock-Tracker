@@ -62,7 +62,7 @@ _ALIASES = {
 # Export
 # --------------------------------------------------------------------------- #
 def category_path(db: Database, category_id: int) -> str:
-    """Human readable path, e.g. ``JEE Advanced / Vinay Uppal Tests / Physics``."""
+    """Human readable path, e.g. ``Practice Papers / Full Length Mocks``."""
     parts: list[str] = []
     seen: set[int] = set()
     current = db.category(category_id)

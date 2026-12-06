@@ -2,12 +2,13 @@
 
 Model
 -----
-* **Principal categories** (``parent_id IS NULL``) group exam tracks: ISI,
-  JEE Advanced, JEE Mains, or anything the user creates.
-* **Subcategories** live under a principal and are the things that hold tests
-  (``RSM``, ``Allen Full Mocks``, ``VU Mocks`` …).
-* **Subjects** are a first-class table (Maths, Physics, Chemistry,
-  Math (Non routine) + user-created).  Each subcategory declares which subjects
+* **Principal categories** (``parent_id IS NULL``) are the top level of the
+  user's own tree — whatever grouping makes sense to them (a course, a school
+  year, an exam family, a subject area…).  A brand-new database starts with
+  **none**: the user creates every category themselves.
+* **Subcategories** live under a principal and are the things that hold tests.
+* **Subjects** are a first-class table; the user creates them (a new database
+  ships with no subjects either).  Each subcategory declares which subjects
   it logs via ``category_subjects``.
 * A test stores its *overall* numbers (used by the mock dashboards) plus one
   ``test_subjects`` row per subject it actually covered.  Subject statistics are
@@ -408,130 +409,130 @@ def _migration_2(conn: sqlite3.Connection) -> None:
         if column not in existing:
             conn.execute(f"ALTER TABLE tests ADD COLUMN {column} {decl}")
 
-    # ---- default subjects -------------------------------------------------
-    defaults = [
-        ("maths", "Maths", "#4F46E5"),
-        ("physics", "Physics", "#0E9F6E"),
-        ("chemistry", "Chemistry", "#F59E0B"),
-        ("maths_nonroutine", "Math (Non routine)", "#2563EB"),
-    ]
-    for idx, (key, name, color) in enumerate(defaults, start=1):
-        conn.execute(
-            "INSERT OR IGNORE INTO subjects(key, name, color, sort_order) VALUES(?,?,?,?)",
-            (key, name, color, idx * 10),
-        )
-    subject_ids = {
-        r["key"]: r["id"] for r in conn.execute("SELECT id, key FROM subjects")
-    }
+    # ---- legacy (v1) data: restructure into principals + subcategories ----
+    # A brand-new database must be **completely empty**: no categories and no
+    # subjects.  Only a database that already holds records is converted, so
+    # nothing a user logged is ever lost.
+    has_legacy_data = (
+        conn.execute("SELECT COUNT(*) c FROM categories").fetchone()["c"] > 0
+    )
+    if not has_legacy_data:
+        return
 
-    # ---- restructure the v1 tree into principal + subcategory -------------
-    roots = {r["key"]: r for r in conn.execute(
-        "SELECT * FROM categories WHERE parent_id IS NULL"
-    )}
-    renaming = {"jee_main": "JEE Mains", "jee_advanced": "JEE Advanced", "isi": "ISI"}
-    for key, new_name in renaming.items():
-        if key in roots:
-            conn.execute("UPDATE categories SET name = ? WHERE id = ?", (new_name, roots[key]["id"]))
-    # keep the principal order identical to a freshly created database
-    for key, order in (("isi", 10), ("jee_advanced", 20), ("jee_main", 30)):
-        if key in roots:
-            conn.execute("UPDATE categories SET sort_order = ? WHERE id = ?", (order, roots[key]["id"]))
-
-    def child_id(parent_key: str, name_like: str) -> int | None:
-        parent = roots.get(parent_key)
-        if not parent:
+    def ensure_subject(name: str) -> int | None:
+        name = (name or "").strip()
+        if not name:
             return None
         row = conn.execute(
-            "SELECT id FROM categories WHERE parent_id = ? AND lower(name) LIKE ?",
-            (parent["id"], f"%{name_like.lower()}%"),
+            "SELECT id FROM subjects WHERE lower(name) = lower(?)", (name,)
         ).fetchone()
-        return row["id"] if row else None
-
-    # ISI -> RSM (subcategory logging Math (Non routine))
-    isi = roots.get("isi")
-    if isi and not conn.execute(
-        "SELECT 1 FROM categories WHERE parent_id = ?", (isi["id"],)
-    ).fetchone():
-        conn.execute(
-            "INSERT INTO categories(key, name, parent_id, root_key, category_type, "
-            "sort_order, is_builtin, archived) VALUES(?,?,?,?,?,?,1,0)",
-            ("isi_rsm", "RSM", isi["id"], "isi", "full", 10),
-        )
-        rsm = conn.execute("SELECT id FROM categories WHERE key = 'isi_rsm'").fetchone()["id"]
-        conn.execute(
-            "INSERT OR IGNORE INTO category_subjects(category_id, subject_id) VALUES(?,?)",
-            (rsm, subject_ids["maths_nonroutine"]),
-        )
-
-    adv = roots.get("jee_advanced")
-    if adv:
-        # v1 "Vinay Uppal Tests" -> "VU Mocks" (single subject category)
-        vinay = child_id("jee_advanced", "vinay")
-        if vinay:
-            conn.execute(
-                "UPDATE categories SET name = 'VU Mocks', key = 'adv_vu', "
-                "sort_order = 20 WHERE id = ?",
-                (vinay,),
-            )
-            # collapse old subject-leaf children into subject mappings, keeping tests
-            leaves = conn.execute(
-                "SELECT id, name FROM categories WHERE parent_id = ?", (vinay,)
-            ).fetchall()
-            for leaf in leaves:
-                mapping = {
-                    "physics": "physics",
-                    "mathematics": "maths",
-                    "maths": "maths",
-                    "chemistry": "chemistry",
-                }.get(leaf["name"].strip().lower())
-                if mapping:
-                    conn.execute(
-                        "UPDATE tests SET category_id = ? WHERE category_id = ?",
-                        (vinay, leaf["id"]),
-                    )
-                    conn.execute("DELETE FROM categories WHERE id = ?", (leaf["id"],))
-                    conn.execute(
-                        "INSERT OR IGNORE INTO category_subjects(category_id, subject_id) "
-                        "VALUES(?,?)",
-                        (vinay, subject_ids[mapping]),
-                    )
-            if not conn.execute(
-                "SELECT 1 FROM category_subjects WHERE category_id = ?", (vinay,)
-            ).fetchone():
-                conn.execute(
-                    "INSERT OR IGNORE INTO category_subjects(category_id, subject_id) VALUES(?,?)",
-                    (vinay, subject_ids["physics"]),
-                )
-
-        allen = child_id("jee_advanced", "allen")
-        if allen:
-            conn.execute("UPDATE categories SET name = 'Allen Full Mocks' WHERE id = ?", (allen,))
-            if not conn.execute(
-                "SELECT 1 FROM category_subjects WHERE category_id = ?", (allen,)
-            ).fetchone():
-                for key in ("maths", "physics", "chemistry"):
-                    conn.execute(
-                        "INSERT OR IGNORE INTO category_subjects(category_id, subject_id) "
-                        "VALUES(?,?)",
-                        (allen, subject_ids[key]),
-                    )
-
-    main = roots.get("jee_main")
-    if main and not conn.execute(
-        "SELECT 1 FROM categories WHERE parent_id = ?", (main["id"],)
-    ).fetchone():
-        conn.execute(
-            "INSERT INTO categories(key, name, parent_id, root_key, category_type, "
-            "sort_order, is_builtin, archived) VALUES(?,?,?,?,?,?,1,0)",
-            ("jee_main_allen", "Allen Full Mocks", main["id"], "jee_main", "full", 10),
-        )
-        row = conn.execute("SELECT id FROM categories WHERE key = 'jee_main_allen'").fetchone()
         if row:
-            for key in ("maths", "physics", "chemistry"):
+            return int(row["id"])
+        slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "subject"
+        key = f"{slug}_{int(time.time() * 1000) % 1000000}"
+        total = conn.execute("SELECT COUNT(*) c FROM subjects").fetchone()["c"]
+        cur = conn.execute(
+            "INSERT INTO subjects(key, name, color, sort_order) VALUES(?,?,?,?)",
+            (key, name, SUBJECT_COLORS[total % len(SUBJECT_COLORS)], (total + 1) * 10),
+        )
+        return int(cur.lastrowid)
+
+    def ensure_subcategory(parent: sqlite3.Row, name: str) -> int:
+        row = conn.execute(
+            "SELECT id FROM categories WHERE parent_id = ? AND lower(name) = lower(?)",
+            (parent["id"], name),
+        ).fetchone()
+        if row:
+            return int(row["id"])
+        slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "sub"
+        key = f"{parent['key']}_{slug}_{int(time.time() * 1000) % 1000000}"
+        order = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) + 10 o FROM categories WHERE parent_id = ?",
+            (parent["id"],),
+        ).fetchone()["o"]
+        cur = conn.execute(
+            "INSERT INTO categories(key, name, parent_id, root_key, category_type, "
+            "sort_order, is_builtin, archived) VALUES(?,?,?,?,?,?,1,0)",
+            (key, name, parent["id"], parent["root_key"], "full", order),
+        )
+        return int(cur.lastrowid)
+
+    # v1 allowed tests on any level of the tree.  v2 only allows them on a
+    # subcategory, so every category that holds tests is preserved by creating
+    # (or reusing) a direct child of its principal and moving the rows there.
+    for root in list(conn.execute("SELECT * FROM categories WHERE parent_id IS NULL")):
+        holders = conn.execute(
+            "SELECT c.* FROM categories c WHERE c.root_key = ? AND EXISTS "
+            "(SELECT 1 FROM tests t WHERE t.category_id = c.id) "
+            "ORDER BY c.sort_order, c.id",
+            (root["root_key"],),
+        ).fetchall()
+        targets: set[int] = set()
+        for holder in holders:
+            # A principal that held tests directly gets an explicit "General"
+            # subcategory; anything else keeps its own name.
+            name = "General" if holder["id"] == root["id"] else holder["name"]
+            target = ensure_subcategory(root, name)
+            if holder["id"] != target:
                 conn.execute(
-                    "INSERT OR IGNORE INTO category_subjects(category_id, subject_id) VALUES(?,?)",
-                    (row["id"], subject_ids[key]),
+                    "UPDATE tests SET category_id = ? WHERE category_id = ?",
+                    (target, holder["id"]),
                 )
+            conn.execute(
+                "UPDATE categories SET category_type = 'full' WHERE id = ?", (target,)
+            )
+            targets.add(target)
+
+            # subjects implied by the migrated rows keep subject stats working
+            used = [
+                r["subject"]
+                for r in conn.execute(
+                    "SELECT DISTINCT subject FROM tests WHERE category_id = ? "
+                    "AND subject IS NOT NULL AND trim(subject) <> ''",
+                    (target,),
+                )
+            ]
+            for subject_name in used:
+                sid = ensure_subject(subject_name)
+                if sid is not None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO category_subjects(category_id, subject_id) "
+                        "VALUES(?,?)",
+                        (target, sid),
+                    )
+
+    # v2 is a strict two-level tree, so any deeper level that v1 allowed is
+    # dropped — its tests were already moved onto a direct child above.
+    conn.execute(
+        "DELETE FROM categories WHERE parent_id IS NOT NULL AND parent_id IN "
+        "(SELECT id FROM categories WHERE parent_id IS NOT NULL)"
+    )
+
+    # Backfill per-subject rows for migrated tests whose subcategory logs a
+    # single subject, so subject statistics have real attribution.
+    orphans = conn.execute(
+        "SELECT t.* FROM tests t WHERE NOT EXISTS "
+        "(SELECT 1 FROM test_subjects ts WHERE ts.test_id = t.id)"
+    ).fetchall()
+    for test in orphans:
+        mapped = conn.execute(
+            "SELECT subject_id FROM category_subjects WHERE category_id = ?",
+            (test["category_id"],),
+        ).fetchall()
+        if len(mapped) == 1:
+            conn.execute(
+                "INSERT OR IGNORE INTO test_subjects(test_id, subject_id, total_marks, "
+                "obtained_marks, total_questions, correct, incorrect) VALUES(?,?,?,?,?,?,?)",
+                (
+                    test["id"],
+                    mapped[0]["subject_id"],
+                    test["total_marks"],
+                    test["obtained_marks"],
+                    test["total_questions"],
+                    test["correct"],
+                    test["incorrect"],
+                ),
+            )
 
 
 MIGRATIONS = {1: _migration_1, 2: _migration_2}
@@ -600,43 +601,14 @@ class Database:
         self.conn.commit()
 
     def _seed(self) -> None:
-        if self.conn.execute("SELECT COUNT(*) c FROM categories WHERE parent_id IS NULL").fetchone()["c"]:
-            return
-        subs = {s.key: s.id for s in self.subjects()}
-        tree = [
-            ("isi", "ISI", [("isi_rsm", "RSM", ["maths_nonroutine"])]),
-            (
-                "jee_advanced",
-                "JEE Advanced",
-                [
-                    ("adv_allen", "Allen Full Mocks", ["maths", "physics", "chemistry"]),
-                    ("adv_vu", "VU Mocks", ["physics"]),
-                ],
-            ),
-            ("jee_main", "JEE Mains", [("main_allen", "Allen Full Mocks", ["maths", "physics", "chemistry"])]),
-        ]
-        with self.transaction() as conn:
-            for order, (key, name, children) in enumerate(tree, start=1):
-                cur = conn.execute(
-                    "INSERT INTO categories(key, name, parent_id, root_key, category_type, "
-                    "sort_order, is_builtin, archived) VALUES(?,?,?,?,?,?,1,0)",
-                    (key, name, None, key, "mixed", order * 10),
-                )
-                parent_id = int(cur.lastrowid)
-                for c_order, (c_key, c_name, subject_keys) in enumerate(children, start=1):
-                    ccur = conn.execute(
-                        "INSERT INTO categories(key, name, parent_id, root_key, category_type, "
-                        "sort_order, is_builtin, archived) VALUES(?,?,?,?,?,?,1,0)",
-                        (c_key, c_name, parent_id, key, "full", c_order * 10),
-                    )
-                    cat_id = int(ccur.lastrowid)
-                    for s_key in subject_keys:
-                        if s_key in subs:
-                            conn.execute(
-                                "INSERT OR IGNORE INTO category_subjects(category_id, subject_id) "
-                                "VALUES(?,?)",
-                                (cat_id, subs[s_key]),
-                            )
+        """A brand-new database is intentionally created **empty**.
+
+        There are no starter categories and no starter subjects — the user
+        defines their own exam tracks and subjects on first run. (Upgrading an
+        old database still maps its existing records, which is handled by the
+        migrations, not here.)
+        """
+        return
 
     # --------------------------------------------------------------- meta kv
     def get_setting(self, key: str, default: str | None = None) -> str | None:
@@ -928,14 +900,40 @@ class Database:
         with self.transaction() as conn:
             conn.execute("UPDATE categories SET name = ? WHERE id = ?", (new_name, category_id))
 
-    def delete_category(self, category_id: int) -> None:
+    def delete_category(self, category_id: int) -> int:
+        """Delete a principal or subcategory. Returns how many tests went with it.
+
+        Nothing is protected: every category is user-created, so every category
+        can be deleted. Foreign keys cascade, so deleting a principal also
+        removes its subcategories, their tests and their per-subject rows.
+        """
         cat = self.category(category_id)
         if cat is None:
-            return
-        if cat.is_builtin:
-            raise ValidationError("Built-in categories cannot be deleted.")
+            return 0
+        removed = len(self.tests(category_id, include_children=True))
         with self.transaction() as conn:
             conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+        return removed
+
+    def category_deletion_summary(self, category_id: int) -> dict[str, int]:
+        """What would disappear if this category were deleted (for the prompt)."""
+        cat = self.category(category_id)
+        if cat is None:
+            return {"tests": 0, "subcategories": 0}
+        return {
+            "tests": len(self.tests(category_id, include_children=True)),
+            "subcategories": max(0, len(self.children(category_id))),
+        }
+
+    def wipe_catalogue(self) -> None:
+        """Remove every category, test and subject — a true factory reset.
+
+        Settings/backup data is kept so the theme and window state survive.
+        """
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM tests")
+            conn.execute("DELETE FROM categories")
+            conn.execute("DELETE FROM subjects")
 
     # ---------------------------------------------------------------- tests
     def _row_to_test(self, row: sqlite3.Row) -> TestRecord:

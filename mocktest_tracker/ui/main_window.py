@@ -117,7 +117,7 @@ class Sidebar(QWidget):
 
         self._add_nav("dashboard", "Overview", "dashboard", 0, icon="dashboard")
 
-        self._section("EXAM CATEGORIES")
+        self._section("MY CATEGORIES")
         for principal in self.state.db.principals():
             key = f"cat:{principal.id}"
             self._add_nav(key, principal.name, "atom", 0, icon="layers", category=principal)
@@ -212,11 +212,11 @@ class Sidebar(QWidget):
             icons.icon("edit", p.text_muted, 16), "Rename…",
             lambda: self.main.rename_category(category.id),
         )
-        if not category.is_builtin:
-            menu.addAction(
-                icons.icon("trash", p.danger, 16), "Delete…",
-                lambda: self.main.delete_category(category.id),
-            )
+        menu.addAction(
+            icons.icon("trash", p.danger, 16),
+            "Delete category…" if category.is_principal else "Delete subcategory…",
+            lambda: self.main.delete_category(category.id),
+        )
         menu.exec(btn.mapToGlobal(pos))
 
     # ----------------------------------------------------------------- icons
@@ -431,22 +431,35 @@ class MainWindow(QMainWindow):
         cat = self.state.db.category(category_id)
         if cat is None:
             return
-        count = len(self.state.db.tests(category_id, include_children=True))
+        summary = self.state.db.category_deletion_summary(category_id)
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Delete category")
-        box.setText(f"Delete “{cat.name}” and its {count} test(s)?")
-        box.setInformativeText("This cannot be undone. Consider backing up first.")
+        box.setWindowTitle("Delete principal category" if cat.is_principal else "Delete subcategory")
+        box.setText(f"Delete “{cat.name}”?")
+        detail = []
+        if summary["subcategories"]:
+            detail.append(
+                f"{summary['subcategories']} subcategor"
+                f"{'y' if summary['subcategories'] == 1 else 'ies'} inside it"
+            )
+        if summary["tests"]:
+            detail.append(f"{summary['tests']} logged test{'s' if summary['tests'] != 1 else ''}")
+        if detail:
+            box.setInformativeText(
+                "This also deletes " + " and ".join(detail) + ". This cannot be undone — "
+                "consider backing up first."
+            )
+        else:
+            box.setInformativeText("It holds no tests. This cannot be undone.")
         box.setStandardButtons(QMessageBox.Cancel | QMessageBox.Yes)
         box.button(QMessageBox.Yes).setText("Delete")
+        box.setDefaultButton(QMessageBox.Cancel)
         if box.exec() != QMessageBox.Yes:
             return
-        try:
-            self.state.db.delete_category(category_id)
-        except ValidationError as exc:
-            QMessageBox.warning(self, "Cannot delete", "\n".join(exc.errors))
-            return
-        self.state.notify("Deleted", "info")
+        removed = self.state.db.delete_category(category_id)
+        self.state.notify(
+            f"Deleted “{cat.name}”" + (f" and {removed} test(s)" if removed else ""), "info"
+        )
         self.state.notify_data_changed()
         self.navigate("dashboard")
 

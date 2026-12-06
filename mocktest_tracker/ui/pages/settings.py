@@ -116,7 +116,7 @@ class SettingsPage(QWidget):
         # ------------------------------------------------------- categories
         cat_card = Card()
         chead = QHBoxLayout()
-        chead.addWidget(section_title("Exam categories"))
+        chead.addWidget(section_title("Categories"))
         chead.addStretch(1)
         add_principal = primary_button("New principal category", "plus")
         add_principal.clicked.connect(self.add_principal)
@@ -172,6 +172,21 @@ class SettingsPage(QWidget):
         self.data_status.setObjectName("Faint")
         self.data_status.setWordWrap(True)
         data.body.addWidget(self.data_status)
+
+        data.body.addWidget(divider())
+        danger_row = QHBoxLayout()
+        danger_row.setSpacing(10)
+        danger_text = QLabel(
+            "Start over: remove every category, subject and logged test, "
+            "leaving the app exactly as it was on first launch."
+        )
+        danger_text.setObjectName("Faint")
+        danger_text.setWordWrap(True)
+        danger_row.addWidget(danger_text, 1)
+        self.btn_reset = secondary_button("Reset to factory", "trash", self.p.danger)
+        self.btn_reset.clicked.connect(self.reset_to_factory)
+        danger_row.addWidget(self.btn_reset)
+        data.body.addLayout(danger_row)
         root.addWidget(data)
 
         # ------------------------------------------------------------- about
@@ -259,7 +274,7 @@ class SettingsPage(QWidget):
         name.setFont(f)
         lay.addWidget(name)
         n = len(self.state.db.children(cat.id))
-        lay.addWidget(badge(f"{n} subcategories"))
+        lay.addWidget(badge(f"{n} subcategor{'y' if n == 1 else 'ies'}"))
         lay.addStretch(1)
         add = secondary_button("Add subcategory", "plus")
         add.clicked.connect(lambda _=False, cid=cat.id: self.add_subcategory(cid))
@@ -267,10 +282,9 @@ class SettingsPage(QWidget):
         rename = icon_button("edit", "Rename")
         rename.clicked.connect(lambda _=False, cid=cat.id: self.rename_category(cid))
         lay.addWidget(rename)
-        if not cat.is_builtin:
-            delete = icon_button("trash", "Delete", self.p.danger)
-            delete.clicked.connect(lambda _=False, cid=cat.id: self.delete_category(cid))
-            lay.addWidget(delete)
+        delete = icon_button("trash", "Delete principal category", self.p.danger)
+        delete.clicked.connect(lambda _=False, cid=cat.id: self.delete_category(cid))
+        lay.addWidget(delete)
         return row
 
     def _sub_row(self, cat: Category) -> QWidget:
@@ -296,10 +310,9 @@ class SettingsPage(QWidget):
         rename = icon_button("edit", "Rename")
         rename.clicked.connect(lambda _=False, cid=cat.id: self.rename_category(cid))
         lay.addWidget(rename)
-        if not cat.is_builtin:
-            delete = icon_button("trash", "Delete", self.p.danger)
-            delete.clicked.connect(lambda _=False, cid=cat.id: self.delete_category(cid))
-            lay.addWidget(delete)
+        delete = icon_button("trash", "Delete subcategory", self.p.danger)
+        delete.clicked.connect(lambda _=False, cid=cat.id: self.delete_category(cid))
+        lay.addWidget(delete)
         return row
 
     # --------------------------------------------------------------- actions
@@ -309,6 +322,38 @@ class SettingsPage(QWidget):
             self.state.theme = theme
             self.state.db.set_setting("theme", theme)
             self.state.signals.theme_changed.emit(theme)
+
+    def reset_to_factory(self) -> None:
+        """Wipe every category, subject and test after an explicit confirmation."""
+        db = self.state.db
+        cats = len(db.categories(include_archived=True))
+        subs = len(db.subjects(include_archived=True))
+        tests = db.test_count()
+        if not (cats or subs or tests):
+            self.state.notify("Nothing to reset — the app is already empty.") 
+            return
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Reset to factory")
+        box.setText("Delete everything and start from scratch?")
+        box.setInformativeText(
+            f"This permanently removes {cats} categor{'y' if cats == 1 else 'ies'}, "
+            f"{subs} subject{'s' if subs != 1 else ''} and "
+            f"{tests} logged test{'s' if tests != 1 else ''}.\n\n"
+            "Back up first if you might want any of it back — this cannot be undone."
+        )
+        box.setStandardButtons(QMessageBox.Cancel | QMessageBox.Yes)
+        box.button(QMessageBox.Yes).setText("Delete everything")
+        box.setDefaultButton(QMessageBox.Cancel)
+        if box.exec() != QMessageBox.Yes:
+            return
+        try:
+            db.wipe_catalogue()
+        except Exception as exc:
+            QMessageBox.critical(self, "Reset failed", f"Could not reset: {exc}")
+            return
+        self.state.notify("Everything reset — create your first category to begin.", "info")
+        self.state.notify_data_changed()
 
     def _open_folder(self) -> None:
         path = config.data_dir()
@@ -498,20 +543,32 @@ class SettingsPage(QWidget):
         cat = self.state.db.category(category_id)
         if not cat:
             return
-        count = len(self.state.db.tests(category_id, include_children=True))
+        summary = self.state.db.category_deletion_summary(category_id)
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Delete category")
-        box.setText(f"Delete “{cat.name}” and its {count} test(s)?")
-        box.setInformativeText("This cannot be undone. Consider backing up first.")
+        box.setWindowTitle(
+            "Delete principal category" if cat.is_principal else "Delete subcategory"
+        )
+        box.setText(f"Delete “{cat.name}”?")
+        detail = []
+        if summary["subcategories"]:
+            detail.append(
+                f"{summary['subcategories']} subcategor"
+                f"{'y' if summary['subcategories'] == 1 else 'ies'} inside it"
+            )
+        if summary["tests"]:
+            detail.append(f"{summary['tests']} logged test{'s' if summary['tests'] != 1 else ''}")
+        box.setInformativeText(
+            ("This also deletes " + " and ".join(detail) + ". ")
+            if detail else ""
+        )
         box.setStandardButtons(QMessageBox.Cancel | QMessageBox.Yes)
         box.button(QMessageBox.Yes).setText("Delete")
+        box.setDefaultButton(QMessageBox.Cancel)
         if box.exec() != QMessageBox.Yes:
             return
-        try:
-            self.state.db.delete_category(category_id)
-        except ValidationError as exc:
-            QMessageBox.warning(self, "Cannot delete", "\n".join(exc.errors))
-            return
-        self.state.notify("Category deleted", "info")
+        removed = self.state.db.delete_category(category_id)
+        self.state.notify(
+            f"Deleted “{cat.name}”" + (f" and {removed} test(s)" if removed else ""), "info"
+        )
         self.state.notify_data_changed()

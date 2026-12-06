@@ -72,7 +72,7 @@ class DashboardPage(QWidget):
 
         self.header = PageHeader(
             "Overview",
-            "Every mock test, in one place — JEE Main, JEE Advanced and ISI.",
+            "Every test you log, in one place — your own categories and subjects.",
         )
         self.add_btn = primary_button("Add test", "plus")
         self.header.add_action(self.add_btn)
@@ -193,10 +193,10 @@ class DashboardPage(QWidget):
 
         # ----------------------------------------------------------- empty
         self.empty = EmptyState(
-            "Welcome to MockTest Tracker",
-            "Your preparation dashboard is ready. Record your first mock test from "
-            "JEE Main, JEE Advanced or ISI in the sidebar and this page will come alive.",
-            "Add your first test",
+            "Set up your first category",
+            "Create a principal category or subcategory in the sidebar, choose the "
+            "subjects it logs, then record your first test — this page will come alive.",
+            "Log your first test",
             icon_name="dashboard",
         )
         self.empty.button.clicked.connect(self.add_test)

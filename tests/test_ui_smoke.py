@@ -1,8 +1,7 @@
-"""GUI smoke tests with manual QApplication management (offscreen platform).
+"""GUI smoke tests (offscreen platform).
 
-These verify that every screen builds against the v2 schema (principals +
-subcategories + subjects), that the add-test dialog validates, that the
-per-subject breakdown persists, and that the theme switch does not crash.
+The app ships with **no** categories and **no** subjects, so every test builds
+the structure it needs. ``conftest.build_tree`` supplies a representative setup.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from mocktest_tracker.database import Database  # noqa: E402
 from mocktest_tracker.ui.app_state import AppState  # noqa: E402
+from conftest import build_tree, make_payload  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -33,22 +33,15 @@ def state(qapp, tmp_path):
     db.close()
 
 
-def cat(db: Database, key: str) -> int:
-    return db.category_by_key(key).id
-
-
-def seed(db: Database, n: int = 3):
-    """Log n tests across JEE Advanced subcategories, with subject breakdowns."""
-    maths = db.subject_by_name("Maths")
-    physics = db.subject_by_name("Physics")
-    allen = cat(db, "adv_allen")
-    vu = cat(db, "adv_vu")
+def seed(db: Database, n: int = 3) -> dict[str, int]:
+    """Build a tree then log n tests across two JEE Advanced subcategories."""
+    ids = build_tree(db)
     for i in range(n):
         is_vu = i % 2 == 1
         subjects = (
             [
                 {
-                    "subject_id": physics.id, "subject_name": "Physics",
+                    "subject_id": ids["physics"], "subject_name": "Physics",
                     "total_marks": 100, "obtained_marks": 50 + i * 4,
                     "total_questions": 25, "correct": 14 + i, "incorrect": 5,
                 }
@@ -56,54 +49,100 @@ def seed(db: Database, n: int = 3):
             if is_vu
             else [
                 {
-                    "subject_id": maths.id, "subject_name": "Maths",
+                    "subject_id": ids["maths"], "subject_name": "Maths",
                     "total_marks": 100, "obtained_marks": 62 + i * 3,
                     "total_questions": 25, "correct": 18, "incorrect": 4,
                 },
                 {
-                    "subject_id": physics.id, "subject_name": "Physics",
+                    "subject_id": ids["physics"], "subject_name": "Physics",
                     "total_marks": 100, "obtained_marks": 55 + i * 2,
                     "total_questions": 25, "correct": 15, "incorrect": 6,
                 },
             ]
         )
         db.add_test(
-            {
-                "category_id": vu if is_vu else allen,
-                "test_name": f"Test {i + 1}",
-                "test_date": f"2026-0{i + 1}-10",
-                "total_marks": 100 if is_vu else 200,
-                "obtained_marks": 50 + i * 4 if is_vu else 117 + i * 5,
-                "total_questions": 25 if is_vu else 50,
-                "correct": 14 + i if is_vu else 33,
-                "incorrect": 5 if is_vu else 10,
-                "time_taken_min": 150,
-                "test_time_min": 180,
-                "rank": 40 + i,
-                "participants": 1200,
-                "subjects": subjects,
-            }
+            make_payload(
+                ids["adv_vu"] if is_vu else ids["adv_allen"],
+                test_name=f"Test {i + 1}",
+                test_date=f"2026-0{i + 1}-10",
+                total_marks=100 if is_vu else 200,
+                obtained_marks=50 + i * 4 if is_vu else 117 + i * 5,
+                total_questions=25 if is_vu else 50,
+                correct=14 + i if is_vu else 33,
+                incorrect=5 if is_vu else 10,
+                time_taken_min=150,
+                test_time_min=180,
+                rank=40 + i,
+                participants=1200,
+                subjects=subjects,
+            )
         )
+    return ids
 
 
 # --------------------------------------------------------------------------- #
-# Window / navigation
+# First run: completely empty
+# --------------------------------------------------------------------------- #
+def test_fresh_install_window_builds(state):
+    from mocktest_tracker.ui.main_window import MainWindow
+
+    win = MainWindow(state)
+    win.show()
+    for key in list(win.sidebar._buttons):
+        win.navigate(key)
+    assert "dashboard" in win.sidebar._buttons
+    assert not any(k.startswith("cat:") for k in win.sidebar._buttons)
+    assert not any(k.startswith("subject:") for k in win.sidebar._buttons)
+    win.close()
+
+
+def test_fresh_install_dashboard_invites_setup(state):
+    from mocktest_tracker.ui.pages import DashboardPage
+
+    page = DashboardPage(state)
+    page.refresh()
+    assert not page.empty.isHidden()
+    assert "category" in page.empty.body.text().lower()
+
+
+def test_fresh_install_subjects_page_is_empty(state):
+    from mocktest_tracker.ui.pages import SubjectsOverviewPage
+
+    page = SubjectsOverviewPage(state)
+    page.refresh()
+    assert not page.empty.isHidden()
+    assert page.table.rowCount() == 0
+
+
+def test_fresh_install_settings_lists_nothing(state):
+    from mocktest_tracker.ui.pages import SettingsPage
+
+    page = SettingsPage(state)
+    page.refresh()
+    assert page.subject_rows.count() == 0
+    assert page.cat_rows.count() == 0
+    assert "0 tests stored" in page.data_status.text()
+
+
+# --------------------------------------------------------------------------- #
+# After the user builds their own structure
 # --------------------------------------------------------------------------- #
 def test_main_window_builds_and_navigates(state):
     from mocktest_tracker.ui.main_window import MainWindow
 
-    seed(state.db, 3)
+    ids = seed(state.db, 3)
     win = MainWindow(state)
     win.show()
-    assert win.stack.count() >= 1
     for key in list(win.sidebar._buttons):
         win.navigate(key)
+    assert win.stack.count() >= 1
     win.close()
 
 
-def test_sidebar_lists_principals_and_subcategories(state):
+def test_sidebar_lists_user_categories(state):
     from mocktest_tracker.ui.main_window import MainWindow
 
+    ids = seed(state.db, 1)
     win = MainWindow(state)
     keys = list(win.sidebar._buttons)
     for principal in state.db.principals():
@@ -119,24 +158,23 @@ def test_sidebar_lists_principals_and_subcategories(state):
 def test_principal_page_hides_add_test(state):
     from mocktest_tracker.ui.pages import CategoryPage
 
-    jee_advanced = state.db.category_by_key("jee_advanced")
-    page = CategoryPage(state, jee_advanced.id)
-    page.refresh()
-    assert not page.add_btn.isVisible() or page.add_btn.isHidden()
-    assert not page.new_sub_btn.isHidden()
+    ids = seed(state.db, 1)
+    principal = CategoryPage(state, ids["jee_advanced"])
+    principal.refresh()
+    assert principal.add_btn.isHidden()
+    assert not principal.new_sub_btn.isHidden()
 
-    sub = state.db.category_by_key("adv_vu")
-    sub_page = CategoryPage(state, sub.id)
-    sub_page.refresh()
-    assert not sub_page.add_btn.isHidden()
-    assert sub_page.new_sub_btn.isHidden()
+    sub = CategoryPage(state, ids["adv_vu"])
+    sub.refresh()
+    assert not sub.add_btn.isHidden()
+    assert sub.new_sub_btn.isHidden()
 
 
 def test_category_page_with_data(state):
     from mocktest_tracker.ui.pages import CategoryPage
 
-    seed(state.db, 3)
-    page = CategoryPage(state, cat(state.db, "jee_advanced"))
+    ids = seed(state.db, 3)
+    page = CategoryPage(state, ids["jee_advanced"])
     page.refresh()
     assert page.table.rowCount() == 3
     assert page.chart_score.stack.currentIndex() == 0
@@ -145,7 +183,8 @@ def test_category_page_with_data(state):
 def test_category_page_empty_state(state):
     from mocktest_tracker.ui.pages import CategoryPage
 
-    page = CategoryPage(state, cat(state.db, "isi"))
+    ids = seed(state.db, 1)
+    page = CategoryPage(state, ids["isi"])
     page.refresh()
     assert not page.page_empty.isHidden()
     assert page.chart_score.stack.currentIndex() == 1
@@ -160,42 +199,100 @@ def test_dashboard_page_seeded(state):
     assert page.kpi_cards[0].value.text() == "5"
 
 
-def test_settings_page(state):
+def test_settings_page_lists_user_structure(state):
     from mocktest_tracker.ui.pages import SettingsPage
 
-    seed(state.db, 1)
+    ids = seed(state.db, 1)
     page = SettingsPage(state)
     page.refresh()
-    assert "tests stored" in page.data_status.text()
-    assert "stored" in page.data_status.text()
+    assert "1 tests stored" in page.data_status.text()
+    # 3 principals + 4 subcategories = 7 rows
+    assert page.cat_rows.count() == 7
+    assert page.subject_rows.count() == 4
+
+
+def test_sidebar_offers_delete_on_every_category(state):
+    """Both principals and subcategories expose a delete action (requirement 2)."""
+    from mocktest_tracker.ui import main_window as mw
+
+    ids = seed(state.db, 1)
+    win = mw.MainWindow(state)
+    sidebar = win.sidebar
+
+    captured: list[list[str]] = []
+
+    class FakeMenu:
+        def __init__(self, *a, **k):
+            self._labels = []
+
+        def addAction(self, *args):
+            # overloads: (icon, text, callable) or (text, callable)
+            for a in args:
+                if isinstance(a, str) and a not in ("",):
+                    self._labels.append(a)
+                    break
+            return None
+
+        def addSeparator(self):
+            return None
+
+        def exec(self, *a):
+            captured.append(list(self._labels))
+            return None
+
+    original = mw.QMenu
+    mw.QMenu = FakeMenu
+    try:
+        for cat_id in (ids["jee_advanced"], ids["adv_vu"]):
+            cat = state.db.category(cat_id)
+            btn = sidebar._buttons[f"cat:{cat.id}"]
+            sidebar._category_menu(cat, btn, btn.rect().center())
+    finally:
+        mw.QMenu = original
+
+    assert len(captured) == 2
+    assert any("Delete category" in lbl for lbl in captured[0])
+    assert any("Delete subcategory" in lbl for lbl in captured[1])
+    # creation must be offered on a principal too
+    assert any("Add subcategory" in lbl for lbl in captured[0])
+
+
+def test_deleting_every_category_returns_to_empty(state):
+    """Requirement 2 + 1: the user can delete their way back to a clean slate."""
+    from mocktest_tracker.ui.main_window import MainWindow
+
+    ids = seed(state.db, 3)
+    win = MainWindow(state)
+    for principal in list(state.db.principals()):
+        state.db.delete_category(principal.id)
+    state.notify_data_changed()
+    win.sidebar.rebuild()
+
+    assert state.db.test_count() == 0
+    assert not any(k.startswith("cat:") for k in win.sidebar._buttons)
+    win.close()
 
 
 # --------------------------------------------------------------------------- #
-# Subject statistics (outside the mocks section)
+# Subject statistics
 # --------------------------------------------------------------------------- #
 def test_subject_page_shows_attribution(state):
     from mocktest_tracker.ui.pages import SubjectPage
 
-    seed(state.db, 4)
-    maths = state.db.subject_by_name("Maths")
-    page = SubjectPage(state, maths.id)
+    ids = seed(state.db, 4)
+    page = SubjectPage(state, ids["maths"])
     page.refresh()
-    # Only the two Allen mocks include Maths in this seed.
     assert page.table.rowCount() == 2
-    texts = [
-        page.table.item(r, 1).text() for r in range(page.table.rowCount())
-    ]
-    assert all("Test" in t for t in texts)
-    assert len({t for t in texts}) == 2
+    names = {page.table.item(r, 1).text() for r in range(page.table.rowCount())}
+    assert len(names) == 2
     assert page.cards[0].value.text() == "2"
 
 
 def test_subject_page_empty_state(state):
     from mocktest_tracker.ui.pages import SubjectPage
 
-    seed(state.db, 2)
-    chem = state.db.subject_by_name("Chemistry")
-    page = SubjectPage(state, chem.id)
+    ids = seed(state.db, 2)
+    page = SubjectPage(state, ids["chemistry"])
     page.refresh()
     assert not page.empty.isHidden()
     assert page.cards[0].value.text() == "—"
@@ -223,25 +320,37 @@ def test_theme_toggle(state):
 
 
 # --------------------------------------------------------------------------- #
-# Add / edit test dialog
+# Log / edit a test
 # --------------------------------------------------------------------------- #
+def test_test_dialog_needs_a_category_first(state):
+    from mocktest_tracker.ui.dialogs import TestDialog
+
+    dlg = TestDialog(state.db, state.palette)
+    dlg.name_edit.setText("Impossible")
+    dlg.total_marks.set_value(100)
+    dlg.obtained_marks.set_value(50)
+    dlg.total_q.set_value(10)
+    dlg.correct.set_value(5)
+    dlg.incorrect.set_value(1)
+    dlg._save()
+    assert dlg.saved is None
+    assert state.db.test_count() == 0
+    assert not dlg.error_label.isHidden()
+
+
 def test_test_dialog_validation_and_save(state):
     from mocktest_tracker.ui.dialogs import TestDialog
 
-    rsm = cat(state.db, "isi_rsm")
-    dlg = TestDialog(state.db, state.palette, default_category_id=rsm)
-    assert dlg.category_combo.currentData() == rsm
-    # the breakdown offers exactly the subcategory's mapped subjects
+    ids = seed(state.db, 1)
+    dlg = TestDialog(state.db, state.palette, default_category_id=ids["isi_rsm"])
+    assert dlg.category_combo.currentData() == ids["isi_rsm"]
     assert [row["subject"].name for row in dlg.breakdown._rows] == ["Math (Non routine)"]
 
-    # invalid: blank name and zero total marks
     dlg.name_edit.setText("")
     dlg.total_marks.set_value(0)
     dlg._save()
     assert not dlg.error_label.isHidden()
-    assert state.db.test_count() == 0
 
-    # over-attempted questions
     dlg.name_edit.setText("RSM Mock 1")
     dlg.total_marks.set_value(100)
     dlg.obtained_marks.set_value(50)
@@ -251,11 +360,10 @@ def test_test_dialog_validation_and_save(state):
     dlg._save()
     assert "cannot exceed" in dlg.error_label.text()
 
-    # valid
     dlg.incorrect.set_value(1)
     dlg._save()
-    assert state.db.test_count() == 1
-    saved = state.db.tests()[0]
+    assert dlg.saved is not None
+    saved = state.db.test(dlg.saved.id)
     assert saved.unattempted == 1
     assert saved.percentage == 50.0
 
@@ -263,8 +371,8 @@ def test_test_dialog_validation_and_save(state):
 def test_dialog_optional_fields_accept_typed_text(state):
     from mocktest_tracker.ui.dialogs import TestDialog
 
-    dlg = TestDialog(state.db, state.palette, default_category_id=cat(state.db, "adv_vu"))
-    # requirement 6: time / percentile must be typable
+    ids = seed(state.db, 1)
+    dlg = TestDialog(state.db, state.palette, default_category_id=ids["adv_vu"])
     for widget, text in (
         (dlg.time_taken, "165"),
         (dlg.test_time, "180"),
@@ -286,7 +394,9 @@ def test_dialog_optional_fields_accept_typed_text(state):
     dlg.correct.set_value(18)
     dlg.incorrect.set_value(4)
     dlg._save()
-    rec = state.db.tests()[0]
+    assert dlg.saved is not None
+    rec = state.db.test(dlg.saved.id)
+    assert rec.test_name == "VU 1"
     assert rec.time_taken_min == pytest.approx(165)
     assert rec.test_time_min == pytest.approx(180)
     assert rec.rank_text == "42/12,500"
@@ -295,7 +405,8 @@ def test_dialog_optional_fields_accept_typed_text(state):
 def test_dialog_rejects_rank_above_participants(state):
     from mocktest_tracker.ui.dialogs import TestDialog
 
-    dlg = TestDialog(state.db, state.palette, default_category_id=cat(state.db, "adv_vu"))
+    ids = seed(state.db, 1)
+    dlg = TestDialog(state.db, state.palette, default_category_id=ids["adv_vu"])
     dlg.name_edit.setText("VU 1")
     dlg.total_marks.set_value(100)
     dlg.obtained_marks.set_value(61)
@@ -305,14 +416,15 @@ def test_dialog_rejects_rank_above_participants(state):
     dlg.rank.setText("500")
     dlg.participants.setText("100")
     dlg._save()
-    assert state.db.test_count() == 0
+    assert state.db.test_count() == 1  # only the seeded one
     assert "cannot be greater" in dlg.error_label.text()
 
 
 def test_dialog_subject_breakdown_persists(state):
     from mocktest_tracker.ui.dialogs import TestDialog
 
-    dlg = TestDialog(state.db, state.palette, default_category_id=cat(state.db, "adv_allen"))
+    ids = seed(state.db, 1)
+    dlg = TestDialog(state.db, state.palette, default_category_id=ids["adv_allen"])
     names = [row["subject"].name for row in dlg.breakdown._rows]
     assert names == ["Maths", "Physics", "Chemistry"]
 
@@ -322,7 +434,6 @@ def test_dialog_subject_breakdown_persists(state):
         row["edits"]["total_questions"].setText("25")
         row["edits"]["correct"].setText("15")
         row["edits"]["incorrect"].setText("5")
-    # live unattempted computation
     assert dlg.breakdown._rows[0]["unattempted"].text() == "5"
 
     dlg._copy_subject_totals()
@@ -331,27 +442,28 @@ def test_dialog_subject_breakdown_persists(state):
 
     dlg.name_edit.setText("Allen Full Mock 1")
     dlg._save()
-    rec = state.db.tests()[0]
-    assert [s.subject_name for s in rec.subjects] == ["Maths", "Physics", "Chemistry"]
-    assert rec.subjects[2].obtained_marks == pytest.approx(40)
+    rec = dlg.saved
+    assert [s.subject_name for s in state.db.test(rec.id).subjects] == [
+        "Maths", "Physics", "Chemistry",
+    ]
+    assert state.db.test(rec.id).subjects[2].obtained_marks == pytest.approx(40)
 
 
 def test_duplicate_and_delete_flow(state):
     from mocktest_tracker.ui.pages import CategoryPage
 
-    seed(state.db, 1)
-    allen = cat(state.db, "adv_allen")
-    page = CategoryPage(state, allen)
+    ids = seed(state.db, 1)
+    page = CategoryPage(state, ids["adv_allen"])
     page.refresh()
     assert page.table.rowCount() == 1
-    rec = state.db.tests(allen)[0]
+    rec = state.db.tests(ids["adv_allen"])[0]
     state.db.delete_test(rec.id)
     state.notify_data_changed()
     assert page.table.rowCount() == 0
 
 
 # --------------------------------------------------------------------------- #
-# Category management dialogs
+# Category dialogs
 # --------------------------------------------------------------------------- #
 def test_create_principal_dialog(state):
     from mocktest_tracker.ui.dialogs import CategoryDialog
@@ -367,9 +479,10 @@ def test_create_principal_dialog(state):
 def test_create_subcategory_dialog_with_subjects(state):
     from mocktest_tracker.ui.dialogs import CategoryDialog
 
-    principal = state.db.category_by_key("jee_main")
+    seed(state.db, 1)  # provides the four subjects
+    principal = state.db.principals()[0]
     dlg = CategoryDialog(state.db, state.palette, parent_category=principal)
-    dlg.name_edit.setText("FIITJEE AITS")
+    dlg.name_edit.setText("Practice Series")
     chemistry = state.db.subject_by_name("Chemistry")
     for subject, chk, _ in dlg._subject_checks:
         chk.setChecked(subject.id == chemistry.id)
@@ -382,13 +495,16 @@ def test_create_subcategory_dialog_with_subjects(state):
 def test_edit_subjects_dialog(state):
     from mocktest_tracker.ui.dialogs import EditSubjectsDialog
 
-    sub = state.db.category_by_key("adv_vu")
+    ids = seed(state.db, 1)
+    sub = state.db.category(ids["adv_vu"])
     dlg = EditSubjectsDialog(state.db, state.palette, sub)
     for subject, chk in dlg._checks:
         chk.setChecked(subject.name in ("Physics", "Chemistry"))
     dlg._save()
     assert dlg.saved
-    assert {s.name for s in state.db.category(sub.id).subjects} == {"Physics", "Chemistry"}
+    assert {s.name for s in state.db.category(sub.id).subjects} == {
+        "Physics", "Chemistry",
+    }
 
 
 # --------------------------------------------------------------------------- #

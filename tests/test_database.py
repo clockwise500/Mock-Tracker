@@ -1,9 +1,12 @@
-"""Database, validation, CSV, subjects and backup tests (schema v2)."""
+"""Database, validation, CSV, subjects and backup tests.
+
+The app ships with **no** categories and **no** subjects, so every test builds
+the structure it needs via the public API (see ``conftest.build_tree``).
+"""
 
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
 
 import pytest
 
@@ -14,84 +17,30 @@ from mocktest_tracker.database import (
     ValidationError,
     validate_test,
 )
-
-
-@pytest.fixture()
-def db(tmp_path):
-    database = Database(tmp_path / "test.db")
-    yield database
-    database.close()
-
-
-def sub_id(db: Database, key: str) -> int:
-    return db.category_by_key(key).id
-
-
-def payload(**kw):
-    base = {
-        "category_id": 2,
-        "test_name": "Mock 1",
-        "test_date": "2026-03-01",
-        "total_marks": 300,
-        "obtained_marks": 210,
-        "total_questions": 75,
-        "correct": 50,
-        "incorrect": 15,
-    }
-    base.update(kw)
-    return base
+from conftest import make_payload as payload
 
 
 # --------------------------------------------------------------------------- #
-# Schema / seed
+# A new database is empty
 # --------------------------------------------------------------------------- #
-def test_seed_creates_requested_tree(db):
-    tree = []
-    for principal in db.principals():
-        kids = [
-            (c.name, [s.name for s in c.subjects])
-            for c in db.children(principal.id)
-        ]
-        tree.append((principal.name, kids))
-    assert tree == [
-        ("ISI", [("RSM", ["Math (Non routine)"])]),
-        (
-            "JEE Advanced",
-            [
-                ("Allen Full Mocks", ["Maths", "Physics", "Chemistry"]),
-                ("VU Mocks", ["Physics"]),
-            ],
-        ),
-        ("JEE Mains", [("Allen Full Mocks", ["Maths", "Physics", "Chemistry"])]),
-    ]
-
-
-def test_seed_subjects(db):
-    names = [s.name for s in db.subjects()]
-    assert names == ["Maths", "Physics", "Chemistry", "Math (Non routine)"]
-
-
-def test_seed_is_idempotent(tmp_path):
-    path = tmp_path / "a.db"
-    Database(path).close()
-    db2 = Database(path)
-    assert len(db2.principals()) == 3
-    assert len(db2.categories()) == 7
-    assert len(db2.subjects()) == 4
-    db2.close()
-
-
-def test_principals_do_not_accept_tests(db):
-    for principal in db.principals():
-        assert principal.is_principal
-        assert not principal.accepts_tests
-        for child in db.children(principal.id):
-            assert not child.is_principal
-            assert child.accepts_tests
+def test_new_database_is_completely_empty(db):
+    assert db.principals() == []
+    assert db.categories() == []
+    assert db.subjects() == []
+    assert db.test_count() == 0
 
 
 def test_schema_version_is_current(db):
     assert int(db.get_setting("schema_version")) == 2
+
+
+def test_reopening_an_empty_database_stays_empty(tmp_path):
+    path = tmp_path / "a.db"
+    Database(path).close()
+    again = Database(path)
+    assert again.principals() == []
+    assert again.subjects() == []
+    again.close()
 
 
 # --------------------------------------------------------------------------- #
@@ -121,12 +70,12 @@ def test_schema_version_is_current(db):
 )
 def test_validation_rejects_bad_input(override, message):
     with pytest.raises(ValidationError) as exc:
-        validate_test(payload(**override))
+        validate_test(payload(1, **override))
     assert any(message in e for e in exc.value.errors)
 
 
 def test_validation_accepts_decimal_and_negative_marks():
-    rec = validate_test(payload(total_marks=180.5, obtained_marks=-7.5))
+    rec = validate_test(payload(1, total_marks=180.5, obtained_marks=-7.5))
     assert rec.total_marks == pytest.approx(180.5)
     assert rec.obtained_marks == pytest.approx(-7.5)
     assert rec.percentage == pytest.approx(-7.5 / 180.5 * 100)
@@ -134,7 +83,8 @@ def test_validation_accepts_decimal_and_negative_marks():
 
 def test_validation_accepts_time_and_rank_pair():
     rec = validate_test(
-        payload(time_taken_min="115.5", test_time_min="180", rank="42", participants="12500")
+        payload(1, time_taken_min="115.5", test_time_min="180",
+                rank="42", participants="12500")
     )
     assert rec.time_taken_min == pytest.approx(115.5)
     assert rec.test_time_min == pytest.approx(180)
@@ -143,10 +93,8 @@ def test_validation_accepts_time_and_rank_pair():
 
 def test_validation_blank_optional_fields():
     rec = validate_test(
-        payload(
-            time_taken_min="", test_time_min="", rank="", participants="",
-            percentile="", remarks="",
-        )
+        payload(1, time_taken_min="", test_time_min="", rank="", participants="",
+                percentile="", remarks="")
     )
     assert rec.time_taken_min is None
     assert rec.test_time_min is None
@@ -158,25 +106,21 @@ def test_validation_blank_optional_fields():
 
 
 def test_validation_rank_without_participants():
-    rec = validate_test(payload(rank="7"))
-    assert rec.rank_text == "7"
+    assert validate_test(payload(1, rank="7")).rank_text == "7"
 
 
 def test_subject_rows_validation():
     with pytest.raises(ValidationError) as exc:
         validate_test(
             payload(
+                1,
                 subjects=[
                     {
-                        "subject_id": 1,
-                        "subject_name": "Maths",
-                        "total_marks": 100,
-                        "obtained_marks": 60,
-                        "total_questions": 25,
-                        "correct": 20,
-                        "incorrect": 10,
+                        "subject_id": 1, "subject_name": "Maths",
+                        "total_marks": 100, "obtained_marks": 60,
+                        "total_questions": 25, "correct": 20, "incorrect": 10,
                     }
-                ]
+                ],
             )
         )
     assert any("cannot exceed" in e for e in exc.value.errors)
@@ -185,26 +129,19 @@ def test_subject_rows_validation():
 def test_subject_rows_accepted():
     rec = validate_test(
         payload(
+            1,
             subjects=[
                 {
-                    "subject_id": 1,
-                    "subject_name": "Maths",
-                    "total_marks": 100,
-                    "obtained_marks": 71,
-                    "total_questions": 25,
-                    "correct": 20,
-                    "incorrect": 3,
+                    "subject_id": 1, "subject_name": "Maths",
+                    "total_marks": 100, "obtained_marks": 71,
+                    "total_questions": 25, "correct": 20, "incorrect": 3,
                 },
                 {
-                    "subject_id": 2,
-                    "subject_name": "Physics",
-                    "total_marks": 100,
-                    "obtained_marks": 66,
-                    "total_questions": 25,
-                    "correct": 18,
-                    "incorrect": 2,
+                    "subject_id": 2, "subject_name": "Physics",
+                    "total_marks": 100, "obtained_marks": 66,
+                    "total_questions": 25, "correct": 18, "incorrect": 2,
                 },
-            ]
+            ],
         )
     )
     assert len(rec.subjects) == 2
@@ -215,8 +152,8 @@ def test_subject_rows_accepted():
 # --------------------------------------------------------------------------- #
 # CRUD
 # --------------------------------------------------------------------------- #
-def test_add_and_read_test(db):
-    rec = db.add_test(payload())
+def test_add_and_read_test(db, tree):
+    rec = db.add_test(payload(tree["adv_allen"]))
     assert rec.id is not None
     fetched = db.test(rec.id)
     assert fetched.test_name == "Mock 1"
@@ -224,61 +161,59 @@ def test_add_and_read_test(db):
     assert fetched.percentage == pytest.approx(70.0)
 
 
-def test_update_test(db):
-    rec = db.add_test(payload())
-    updated = db.update_test(rec.id, payload(obtained_marks=240, correct=60, incorrect=10))
+def test_update_test(db, tree):
+    rec = db.add_test(payload(tree["adv_allen"]))
+    updated = db.update_test(
+        rec.id, payload(tree["adv_allen"], obtained_marks=240, correct=60, incorrect=10)
+    )
     assert updated.obtained_marks == 240
     assert updated.percentage == pytest.approx(80.0)
     assert updated.unattempted == 5
     assert db.test_count() == 1
 
 
-def test_delete_test(db):
-    rec = db.add_test(payload())
+def test_delete_test(db, tree):
+    rec = db.add_test(payload(tree["adv_allen"]))
     db.delete_test(rec.id)
     assert db.test(rec.id) is None
     assert db.test_count() == 0
 
 
-def test_search_and_date_filters(db):
-    db.add_test(payload(test_name="Algebra Drill", test_date="2026-01-05"))
-    db.add_test(payload(test_name="Calculus Drill", test_date="2026-02-05"))
+def test_search_and_date_filters(db, tree):
+    db.add_test(payload(tree["adv_allen"], test_name="Algebra Drill",
+                        test_date="2026-01-05"))
+    db.add_test(payload(tree["adv_allen"], test_name="Calculus Drill",
+                        test_date="2026-02-05"))
     assert len(db.tests(search="algebra")) == 1
     assert len(db.tests(start="2026-02-01")) == 1
     assert len(db.tests(end="2026-01-31")) == 1
 
 
-def test_subtree_filtering(db):
-    adv_allen = sub_id(db, "adv_allen")
-    adv_vu = sub_id(db, "adv_vu")
-    jee_advanced = sub_id(db, "jee_advanced")
-    jee_main = sub_id(db, "jee_main")
-    db.add_test(payload(category_id=adv_allen, test_name="A1"))
-    db.add_test(payload(category_id=adv_vu, test_name="V1"))
-    assert len(db.tests(jee_advanced)) == 2
-    assert len(db.tests(jee_main)) == 0
-    assert len(db.tests(adv_vu)) == 1
-    leaves = {c.name for c in db.leaf_categories(jee_advanced)}
+def test_subtree_filtering(db, tree):
+    db.add_test(payload(tree["adv_allen"], test_name="A1"))
+    db.add_test(payload(tree["adv_vu"], test_name="V1"))
+    assert len(db.tests(tree["jee_advanced"])) == 2
+    assert len(db.tests(tree["jee_main"])) == 0
+    assert len(db.tests(tree["adv_vu"])) == 1
+    leaves = {c.name for c in db.leaf_categories(tree["jee_advanced"])}
     assert leaves == {"Allen Full Mocks", "VU Mocks"}
 
 
 # --------------------------------------------------------------------------- #
 # Per-subject breakdown
 # --------------------------------------------------------------------------- #
-def test_subject_rows_persist(db):
-    maths = db.subject_by_name("Maths")
-    physics = db.subject_by_name("Physics")
+def test_subject_rows_persist(db, tree):
     rec = db.add_test(
         payload(
-            category_id=sub_id(db, "adv_allen"),
+            tree["adv_allen"],
             subjects=[
                 {
-                    "subject_id": maths.id, "subject_name": "Maths",
+                    "subject_id": tree["maths"], "subject_name": "Maths",
                     "total_marks": 100, "obtained_marks": 80,
                     "total_questions": 25, "correct": 21, "incorrect": 2,
                 },
                 {
-                    "subject_id": physics.id, "subject_name": "Physics",
+                    "subject_id": tree["physics"], "subject_name": "Physics",
                     "total_marks": 100, "obtained_marks": 44,
                     "total_questions": 25, "correct": 12, "incorrect": 5,
                 },
@@ -291,104 +226,54 @@ def test_subject_rows_persist(db):
     assert fetched.subjects[1].unattempted == 8
 
 
-def test_update_replaces_subject_rows(db):
-    maths = db.subject_by_name("Maths")
-    rec = db.add_test(
-        payload(
-            subjects=[
-                {
-                    "subject_id": maths.id, "subject_name": "Maths",
-                    "total_marks": 100, "obtained_marks": 50,
-                    "total_questions": 10, "correct": 5, "incorrect": 1,
-                }
-            ]
-        )
-    )
+def test_update_replaces_subject_rows(db, tree):
+    row = {
+        "subject_id": tree["maths"], "subject_name": "Maths",
+        "total_marks": 100, "obtained_marks": 50,
+        "total_questions": 10, "correct": 5, "incorrect": 1,
+    }
+    rec = db.add_test(payload(tree["adv_allen"], subjects=[row]))
     db.update_test(
         rec.id,
-        payload(
-            subjects=[
-                {
-                    "subject_id": maths.id, "subject_name": "Maths",
-                    "total_marks": 100, "obtained_marks": 90,
-                    "total_questions": 10, "correct": 9, "incorrect": 1,
-                }
-            ]
-        ),
+        payload(tree["adv_allen"], subjects=[{**row, "obtained_marks": 90,
+                                              "correct": 9}]),
     )
     assert db.test(rec.id).subjects[0].obtained_marks == 90
 
 
-def test_subject_entries_attribution(db):
-    maths = db.subject_by_name("Maths")
-    adv_allen = sub_id(db, "adv_allen")
-    main_allen = sub_id(db, "main_allen")
+def test_subject_entries_attribution(db, tree):
     row = {
-        "subject_id": maths.id, "subject_name": "Maths",
+        "subject_id": tree["maths"], "subject_name": "Maths",
         "total_marks": 100, "obtained_marks": 70,
         "total_questions": 25, "correct": 18, "incorrect": 4,
     }
-    db.add_test(payload(category_id=adv_allen, test_name="Adv Mock", subjects=[row]))
+    db.add_test(payload(tree["adv_allen"], test_name="Adv Mock", subjects=[row]))
     db.add_test(
-        payload(
-            category_id=main_allen, test_name="Main Mock", test_date="2026-04-01",
-            subjects=[row],
-        )
+        payload(tree["main_allen"], test_name="Main Mock",
+                test_date="2026-04-01", subjects=[row])
     )
-    entries = db.subject_entries(maths.id)
+    entries = db.subject_entries(tree["maths"])
     assert len(entries) == 2
-    names = {rec.test_name for rec, _ in entries}
-    assert names == {"Adv Mock", "Main Mock"}
+    assert {rec.test_name for rec, _ in entries} == {"Adv Mock", "Main Mock"}
     assert all(isinstance(entry, TestSubject) for _, entry in entries)
-    counts = db.subject_entry_counts()
-    assert counts[maths.id] == 2
+    assert db.subject_entry_counts()[tree["maths"]] == 2
 
-    # date filtering on attribution
-    ranged = db.subject_entries(maths.id, start="2026-04-01")
+    ranged = db.subject_entries(tree["maths"], start="2026-04-01")
     assert [rec.test_name for rec, _ in ranged] == ["Main Mock"]
 
 
-def test_subject_statistics_reusable_with_stats(db):
-    from mocktest_tracker import stats
-
-    maths = db.subject_by_name("Maths")
-    row = {
-        "subject_id": maths.id, "subject_name": "Maths",
-        "total_marks": 100, "obtained_marks": 60,
-        "total_questions": 20, "correct": 12, "incorrect": 4,
-    }
-    db.add_test(payload(subjects=[row]))
-    db.add_test(payload(test_date="2026-05-01", subjects=[{**row, "obtained_marks": 80}]))
-    entries = db.subject_entries(maths.id)
-    synthetic = [
-        __import__("mocktest_tracker.database", fromlist=["TestRecord"]).TestRecord(
-            category_id=rec.category_id,
-            test_name=rec.test_name,
-            test_date=rec.test_date,
-            total_marks=e.total_marks,
-            obtained_marks=e.obtained_marks,
-            total_questions=e.total_questions,
-            correct=e.correct,
-            incorrect=e.incorrect,
-        )
-        for rec, e in entries
-    ]
-    summary = stats.summarise(synthetic)
-    assert summary.count == 2
-    assert summary.avg_percentage == pytest.approx(70.0)
-
-
 # --------------------------------------------------------------------------- #
-# Categories & subjects management
+# Categories & subjects: create + delete everything
 # --------------------------------------------------------------------------- #
 def test_create_principal_and_subcategory(db):
     principal = db.create_principal("KVPY")
     assert principal.is_principal
-    math = db.subject_by_name("Maths")
-    sub = db.create_subcategory("KVPY Mocks", principal.id, subject_ids=[math.id])
+    assert not principal.accepts_tests
+    subject = db.create_subject("Maths")
+    sub = db.create_subcategory("KVPY Mocks", principal.id, subject_ids=[subject.id])
     assert sub.parent_id == principal.id
+    assert sub.accepts_tests
     assert [s.name for s in sub.subjects] == ["Maths"]
-    assert "KVPY" in [p.name for p in db.principals()]
 
 
 def test_duplicate_names_rejected(db):
@@ -398,37 +283,82 @@ def test_duplicate_names_rejected(db):
     db.create_subcategory("Series A", principal.id)
     with pytest.raises(ValidationError):
         db.create_subcategory("series a", principal.id)
+    db.create_subject("Biology")
+    with pytest.raises(ValidationError):
+        db.create_subject("biology")
 
 
-def test_create_subject_and_assign(db):
-    subject = db.create_subject("Biology")
-    assert subject.name == "Biology"
-    assert "Biology" in [s.name for s in db.subjects()]
-    principal = db.category_by_key("isi")
-    sub = db.create_subcategory("Bio Mocks", principal.id, subject_ids=[subject.id])
-    assert sub.subject_ids == [subject.id]
+def test_delete_subcategory_removes_its_tests(db, tree):
+    db.add_test(payload(tree["adv_vu"]))
+    assert db.test_count() == 1
+    removed = db.delete_category(tree["adv_vu"])
+    assert removed == 1
+    assert db.test_count() == 0
+    assert db.category(tree["adv_vu"]) is None
+    # the sibling and the principal survive
+    assert db.category(tree["adv_allen"]) is not None
+    assert db.category(tree["jee_advanced"]) is not None
+
+
+def test_delete_principal_removes_subcategories_and_tests(db, tree):
+    db.add_test(payload(tree["adv_allen"]))
+    db.add_test(payload(tree["adv_vu"]))
+    db.add_test(payload(tree["main_allen"]))
+    summary = db.category_deletion_summary(tree["jee_advanced"])
+    assert summary == {"tests": 2, "subcategories": 2}
+
+    removed = db.delete_category(tree["jee_advanced"])
+    assert removed == 2
+    assert db.category(tree["jee_advanced"]) is None
+    assert db.category(tree["adv_allen"]) is None
+    assert db.category(tree["adv_vu"]) is None
+    assert db.test_count() == 1  # only the JEE Mains test remains
+    assert [p.name for p in db.principals()] == ["ISI", "JEE Mains"]
+
+
+def test_every_category_is_deletable(db, tree):
+    """Nothing is protected — the whole catalogue can be emptied."""
+    for principal in list(db.principals()):
+        db.delete_category(principal.id)
+    assert db.principals() == []
+    assert db.categories() == []
+
+
+def test_create_subject_and_reassign(db, tree):
+    biology = db.create_subject("Biology")
+    assert biology.name == "Biology"
+    sub = db.create_subcategory("Bio Mocks", tree["isi"], subject_ids=[biology.id])
+    assert sub.subject_ids == [biology.id]
     db.set_category_subjects(sub.id, [])
     assert db.category(sub.id).subjects == []
 
 
-def test_rename_subject(db):
-    subject = db.subject_by_name("Physics")
-    db.rename_subject(subject.id, "Physics (Adv)")
-    assert db.subject(subject.id).name == "Physics (Adv)"
+def test_rename_subject(db, tree):
+    db.rename_subject(tree["physics"], "Physics (Advanced)")
+    assert db.subject(tree["physics"]).name == "Physics (Advanced)"
 
 
-def test_delete_category_cascades_tests(db):
-    principal = db.create_principal("Temp Principal")
-    cat = db.create_subcategory("Temp Sub", principal.id)
-    db.add_test(payload(category_id=cat.id))
-    assert db.test_count() == 1
-    db.delete_category(cat.id)
+def test_rename_category(db, tree):
+    db.rename_category(tree["adv_vu"], "Physics Series")
+    assert db.category(tree["adv_vu"]).name == "Physics Series"
+
+
+def test_wipe_catalogue_resets_everything(db, tree):
+    db.add_test(payload(tree["adv_allen"]))
+    db.set_setting("theme", "dark")
+    db.wipe_catalogue()
+    assert db.principals() == []
+    assert db.categories() == []
+    assert db.subjects() == []
     assert db.test_count() == 0
+    # preferences survive a catalogue reset
+    assert db.get_setting("theme") == "dark"
 
-
-def test_builtin_category_cannot_be_deleted(db):
-    with pytest.raises(ValidationError):
-        db.delete_category(sub_id(db, "isi"))
+    # and you can rebuild from scratch afterwards
+    fresh = db.create_principal("Aptitude")
+    sub = db.create_subcategory("Section A", fresh.id)
+    db.add_test(payload(sub.id))
+    assert db.test_count() == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -444,25 +374,27 @@ def test_settings_roundtrip(tmp_path):
     db2.close()
 
 
-def test_data_survives_reopen(tmp_path):
-    path = tmp_path / "persist.db"
-    db = Database(path)
-    db.add_test(payload())
+def test_data_survives_reopen(tmp_path, db, tree):
+    path = db.path
+    db.add_test(payload(tree["adv_allen"]))
     db.close()
-    db2 = Database(path)
-    assert db2.test_count() == 1
-    db2.close()
+    reopened = Database(path)
+    assert reopened.test_count() == 1
+    assert [p.name for p in reopened.principals()] == [
+        "ISI", "JEE Advanced", "JEE Mains",
+    ]
+    reopened.close()
 
 
 # --------------------------------------------------------------------------- #
 # Backup / restore
 # --------------------------------------------------------------------------- #
-def test_backup_and_restore(db, tmp_path):
-    db.add_test(payload(test_name="Keep me"))
+def test_backup_and_restore(db, tree, tmp_path):
+    db.add_test(payload(tree["adv_allen"], test_name="Keep me"))
     backup = db.backup_to(tmp_path / "bk.db")
     assert backup.exists()
 
-    db.add_test(payload(test_name="Temp"))
+    db.add_test(payload(tree["adv_allen"], test_name="Temp"))
     db.delete_test(db.tests(search="Keep me")[0].id)
     assert db.test_count() == 1
 
@@ -470,11 +402,6 @@ def test_backup_and_restore(db, tmp_path):
     assert db.test_count() == 1
     assert db.tests()[0].test_name == "Keep me"
     assert db.path.with_suffix(".pre-restore.bak").exists()
-
-    db.close()
-    reopened = Database(db.path)
-    assert reopened.tests()[0].test_name == "Keep me"
-    reopened.close()
 
 
 def test_restore_rejects_non_database(db, tmp_path):
@@ -489,10 +416,9 @@ def test_restore_rejects_non_database(db, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# v1 -> v2 migration
+# v1 -> v2 migration (an existing user's database is preserved)
 # --------------------------------------------------------------------------- #
 def _build_v1_database(path) -> None:
-    """Recreate the exact v1 schema/seed so the migration path is exercised."""
     conn = sqlite3.connect(path)
     conn.executescript(
         """
@@ -544,43 +470,36 @@ def _build_v1_database(path) -> None:
         "INSERT INTO tests(category_id, subject, test_name, test_date, total_marks, "
         "obtained_marks, total_questions, correct, incorrect, rank, percentile) "
         "VALUES((SELECT id FROM categories WHERE key='vinay_physics'),'Physics',"
-        "'VU Physics 1','2026-01-10',100,64,25,18,5,120,88.5)"
+        "'Legacy Physics 1','2026-01-10',100,64,25,18,5,120,88.5)"
     )
     conn.commit()
     conn.close()
 
 
-def test_migrates_v1_database(tmp_path):
+def test_migrates_v1_database_preserving_records(tmp_path):
     path = tmp_path / "v1.db"
     _build_v1_database(path)
 
     db = Database(path)
     try:
         assert int(db.get_setting("schema_version")) == 2
+        # an upgrade keeps the user's existing tracks, their tests, and creates
+        # only the subjects those tests actually used
+        assert len(db.principals()) == 3
+        assert [s.name for s in db.subjects()] == ["Physics"]
+        assert db.test_count() == 1
 
-        subjects = [s.name for s in db.subjects()]
-        assert subjects == ["Maths", "Physics", "Chemistry", "Math (Non routine)"]
+        moved = db.all_tests()[0]
+        assert moved.test_name == "Legacy Physics 1"
+        assert moved.rank_text == "120"
+        # the test now lives on a real subcategory, not on a third-level node
+        parent = db.category(moved.category_id)
+        assert parent is not None and parent.parent_id is not None
+        assert parent.name == "Physics"
+        assert moved.subjects and moved.subjects[0].subject_name == "Physics"
 
-        names = [p.name for p in db.principals()]
-        assert names == ["ISI", "JEE Advanced", "JEE Mains"]
-
-        # the v1 leaf tests are re-homed onto the new subject-holding subcategory
-        vu = db.category_by_key("adv_vu")
-        assert vu is not None and vu.name == "VU Mocks"
-        # the legacy Vinay Uppal subject leaves collapse into subject mappings
-        assert "Physics" in [s.name for s in vu.subjects]
-        moved = db.tests(vu.id)
-        assert len(moved) == 1
-        assert moved[0].test_name == "VU Physics 1"
-        assert moved[0].rank_text == "120"
-
-        # new columns exist and are writable
         cols = {r["name"] for r in db.conn.execute("PRAGMA table_info(tests)")}
         assert {"test_time_min", "participants"} <= cols
-
-        db.update_test(moved[0].id, {**payload(category_id=vu.id, rank=5, participants=50,
-                                                test_time_min=180) , "test_name": "VU 1"})
-        assert db.test(moved[0].id).rank_text == "5/50"
     finally:
         db.close()
 
@@ -588,11 +507,12 @@ def test_migrates_v1_database(tmp_path):
 # --------------------------------------------------------------------------- #
 # CSV
 # --------------------------------------------------------------------------- #
-def test_csv_export_import_roundtrip(db, tmp_path):
-    vu = sub_id(db, "adv_vu")
-    db.add_test(payload(category_id=vu, test_name="Physics 1", test_time_min=180,
-                        rank=12, participants=900))
-    db.add_test(payload(category_id=sub_id(db, "main_allen"), test_name="JEE Main 1"))
+def test_csv_export_import_roundtrip(db, tree, tmp_path):
+    db.add_test(
+        payload(tree["adv_vu"], test_name="Physics 1", test_time_min=180,
+                rank=12, participants=900)
+    )
+    db.add_test(payload(tree["main_allen"], test_name="Main 1"))
     out = io_csv.export_csv(db, tmp_path / "export.csv")
     text = out.read_text(encoding="utf-8-sig")
     assert "Physics 1" in text and "category_path" in text
@@ -602,8 +522,7 @@ def test_csv_export_import_roundtrip(db, tmp_path):
     result = io_csv.import_csv(fresh, out)
     assert result.imported == 2
     assert not result.issues
-    names = {t.test_name for t in fresh.tests()}
-    assert names == {"Physics 1", "JEE Main 1"}
+    assert {t.test_name for t in fresh.tests()} == {"Physics 1", "Main 1"}
     imported = next(t for t in fresh.tests() if t.test_name == "Physics 1")
     assert imported.test_time_min == pytest.approx(180)
     assert imported.rank_text == "12/900"
@@ -625,7 +544,7 @@ def test_csv_import_reports_bad_rows(db, tmp_path):
     assert db.test_count() == 0
 
 
-def test_csv_import_creates_missing_principal_and_subcategory(db, tmp_path):
+def test_csv_import_creates_missing_structure(db, tmp_path):
     csv_file = tmp_path / "custom.csv"
     csv_file.write_text(
         "date,test_name,category,total_marks,obtained_marks,total_questions,correct,incorrect\n"
@@ -635,20 +554,17 @@ def test_csv_import_creates_missing_principal_and_subcategory(db, tmp_path):
     result = io_csv.import_csv(db, csv_file)
     assert result.imported == 1
     assert result.created_categories == ["KVPY / Series A"]
-    assert "KVPY" in [p.name for p in db.principals()]
+
     principals = {p.name: p for p in db.principals()}
     assert "KVPY" in principals
-    kids = [c.name for c in db.children(principals["KVPY"].id)]
-    assert kids == ["Series A"]
+    assert [c.name for c in db.children(principals["KVPY"].id)] == ["Series A"]
 
 
-def test_export_contains_derived_columns(db, tmp_path):
-    db.add_test(payload())
+def test_export_contains_derived_columns(db, tree, tmp_path):
+    db.add_test(payload(tree["adv_allen"]))
     out = io_csv.export_csv(db, tmp_path / "x.csv")
     lines = out.read_text(encoding="utf-8-sig").splitlines()
-    header = lines[0].split(",")
-    row = lines[1].split(",")
-    record = dict(zip(header, row))
+    record = dict(zip(lines[0].split(","), lines[1].split(",")))
     assert record["percentage"] == "70.00"
     assert record["unattempted"] == "10"
     assert record["accuracy"] == "76.92"

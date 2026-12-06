@@ -1,7 +1,7 @@
 """Category page: dashboard cards, charts and the test history table.
 
-One instance is reused for every category (JEE Main, ISI, each JEE Advanced
-subcategory, and each custom category).
+One instance is reused for every category — each principal category and each
+subcategory the user creates.
 """
 
 from __future__ import annotations

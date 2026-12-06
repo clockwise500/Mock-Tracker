@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "MockTest Tracker"
 APP_ID = "MockTestTracker"
-APP_VERSION = "1.0.0"
+APP_VERSION = "2.0.0"
 ORG_NAME = "MockTestTracker"
 
 # Default marking schemes are NOT assumed: every test stores its own totals.

@@ -315,7 +315,7 @@ class TestDialog(QDialog):
         self.category_combo = QComboBox()
         self.category_combo.setMinimumWidth(240)
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("e.g. Allen Full Mock 4")
+        self.name_edit.setPlaceholderText("e.g. Full Length Mock 4")
         self.date_edit = QDateEdit()
         self.date_edit.setCalendarPopup(True)
         self.date_edit.setDisplayFormat("dd MMM yyyy")
@@ -741,7 +741,7 @@ class CategoryDialog(QDialog):
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText(
-            "e.g. Allen Full Mocks" if is_sub else "e.g. Olympiad Practice"
+            "e.g. Full Length Mocks" if is_sub else "e.g. Practice Papers"
         )
         form.addRow(self._label("Name *"), self.name_edit)
         root.addLayout(form)
